@@ -1,0 +1,6 @@
+# Normalizar fines de línea: el repo se usa en Windows (PC), SteamOS (Deck) y Linux (NUC)
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.pdf binary

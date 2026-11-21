@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# ROS 2 (colcon)
+build/
+install/
+log/
+
+# Configuración local y secretos
+*.local.toml
+.env
+
+# Editores / SO
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
