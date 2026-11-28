@@ -24,7 +24,7 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
    `/tlaloc/arm_motion` / `/tlaloc/disarm_motion` (ICD §2).
 2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
 3. Fase 1 (adelantada a pedido del usuario): mando documentado (`docs/pruebas/2026-11-27-mando-deck.md`).
-   Falta: botones con Steam cerrado, signo/ruido del giroscopio y decidir si se usa.
+   Falta: signo del volante (medición estática con acelerómetro) y decidir si el giroscopio se usa.
 4. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
 
 ## Datos y decisiones ya tomados
@@ -52,6 +52,10 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   Signos: `linear.x = −lefty`, `linear.y = −leftx`, `angular.z = −rightx`. No usar los botones traseros
   (`paddle1-4`): se presionan al sujetar la Deck. Giroscopio solo con Steam cerrado (eje Y = volante).
   En la Deck: `~/deck-teleop-venv` con pygame-ce 2.5.8 (Python 3.14, SteamOS 3.9).
+- La Deck es **OLED** (Galileo): todo lo que se muestre en su pantalla va con fondo negro, texto gris,
+  contenido que se desplaza y cierre automático (ver `tools/visor_pruebas.py`). Las pruebas se hacen
+  **visibles en la Deck** (ventana Wayland lanzada por SSH: `XDG_RUNTIME_DIR=/run/user/1000
+  WAYLAND_DISPLAY=wayland-0 SDL_VIDEODRIVER=wayland`), no solo por consola.
 - Monorepo previsto: `docs/`, `deck/`, `nuc_bridge/`, `tools/` (ver `docs/arquitectura.md`).
 
 ## Convenciones

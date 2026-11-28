@@ -73,9 +73,25 @@ Ejes del giroscopio (marco de SDL: X a la derecha, **Y perpendicular a la pantal
   el eje **Y**. Para dirigir con inclinación convendría usar el **ángulo** (acelerómetro o
   integración con corrección), no la velocidad angular cruda.
 
+## Prueba visual en la pantalla de la Deck (Steam cerrado)
+Con [`tools/visor_pruebas.py`](../../tools/visor_pruebas.py), lanzado por SSH en la sesión Wayland
+de la Deck (`WAYLAND_DISPLAY=wayland-0`). El visor guía cada paso en pantalla y cuida el OLED:
+fondo negro, texto gris, contenido que se desplaza unos píxeles y cierre automático.
+
+| Prueba | Resultado |
+|---|---|
+| Botones A, B, X, Y, LB, RB, View, Menu **con Steam cerrado** | ✔ los 8 |
+| Sticks (izq. arriba `ly` −0.81, izq. derecha `lx` +0.98, der. derecha `rx` +0.62) | ✔ mismos signos que con Steam abierto |
+| Ruido del giroscopio en reposo (5 s, dos corridas) | media ≈ 0; desviación ≤ **0.01 rad/s** (X), ≤ 0.003 (Y, Z) |
+| Acelerómetro en reposo, Deck plana | (0.03, **10.7**, 0.17) m/s²: la gravedad cae en Y (≈ 9 % arriba de 9.81, sin calibrar) |
+| Signo del volante (eje Y) | **No concluyente.** Dos métodos (primer pico e integral del ángulo) dieron el **mismo signo** para izquierda y derecha (−29° y −83° en el segundo). Lo más probable es que el paso registre el regreso al centro o un movimiento previo. |
+| Cabeceo hacia ti (eje X) | +99° (una sola medida) |
+
 ## Pendiente / no verificado
-- Signo del eje Y del giroscopio (se registró solo el valor absoluto del pico).
-- Ruido del giroscopio en reposo (el registro solo reporta movimientos > 0.5 rad/s).
+- **Signo del volante.** Propuesta: medirlo de forma **estática** con el acelerómetro (sostener
+  inclinada a la izquierda 3 s y luego a la derecha 3 s). Es inequívoco y además es lo que se
+  usaría para dirigir (ángulo por gravedad, sin deriva).
 - Con Steam cerrado, si el mando sigue moviendo el mouse (modo "lizard") mientras la app lo tiene
-  abierto. Tampoco se probaron los botones con Steam cerrado.
+  abierto. El usuario reporta que con Steam cerrado **no** se puede controlar el escritorio con el mando
+  (usa la pantalla táctil para volver a abrir Steam).
 - Decidir si el giroscopio entra al esquema de control (sería una ADR nueva). Hoy no está en los requisitos.
