@@ -1,0 +1,25 @@
+# Configuración por defecto de deck-teleop. Copiar a un *.local.toml para cambios locales
+# (ignorados por git). Ningún secreto va aquí: la autenticación es la llave SSH de la Deck.
+
+[ssh]
+host = "nuc-tec"            # alias de ~/.ssh/config en la Deck (WiFi del Tec)
+ros_distro = "jazzy"
+ros_domain_id = 37          # el del equipo; usar --domain 99 para probar aislado
+bridge_path = "~/deck_teleop/bridge.py"
+connect_timeout_s = 5
+ready_timeout_s = 10.0
+reconnect_s = 3.0
+
+[control]
+rate_hz = 20.0
+max_linear = 0.20           # m/s, x e y (techo en el código: 0.35)
+max_angular = 0.50          # rad/s (techo en el código: 0.60)
+max_linear_accel = 0.5      # m/s²
+max_angular_accel = 1.0     # rad/s²
+deadzone = 0.12
+expo = 0.3
+stop_burst_s = 0.5
+
+[ui]
+enabled = true
+idle_blank_s = 30.0         # OLED: pantalla en negro tras este tiempo sin tocar el mando

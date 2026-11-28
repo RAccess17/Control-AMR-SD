@@ -2,6 +2,11 @@
 
 ## [No publicado]
 ### Añadido
+- **MVP de la base:** `nuc_bridge/bridge.py` (stdin JSON → `/cmd_vel_nav` vía el gate del equipo; ROS-01…09) y app `deck/` (`python -m deck_teleop`: GameController, deadman/e-stop/reset, rampa, ráfaga de paro, SSH, pantalla con cuidado del OLED), con 45 pruebas pytest.
+- `tools/gate_falso.py`, `tools/prueba_corte_sesion.py` y `docs/pruebas/2026-11-27-mvp-dominio99.md`: pruebas integradas sin robot en el dominio 99.
+
+### Corregido
+- `bridge.py` moría por `BrokenPipeError` al caerse la sesión SSH y no publicaba cero; ahora termina siempre en cero (EOF, tubería rota, SIGHUP/SIGTERM o excepción).
 - `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).
 - ADR-0005 (propuesta): modo brazo / teaching con cursor virtual, embrague para el giroscopio y botones traseros solo para guardar puntos; posición física de la Deck como línea experimental; RF-12.
 - `docs/nuc-relevamiento.md`: sección del brazo (`tlaloc_cobot`, 4 GDL, punto a punto a 5 °/s, sin servicio para ir a un punto arbitrario).

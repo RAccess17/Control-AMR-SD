@@ -1,0 +1,194 @@
+"""Pruebas del núcleo del puente (sin ROS). Ejecutar: python3 -m pytest nuc_bridge/tests"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import bridge  # noqa: E402
+from bridge import BridgeCore, ZERO  # noqa: E402
+
+
+def cmd(seq, x=0.0, y=0.0, z=0.0, **extra):
+    m = {"v": 2, "t": "cmd", "seq": seq, "linear": {"x": x, "y": y, "z": 0.0},
+         "angular": {"x": 0.0, "y": 0.0, "z": z}}
+    m.update(extra)
+    return json.dumps(m)
+
+
+def estop(active):
+    return json.dumps({"v": 2, "t": "estop", "active": active})
+
+
+ARM = json.dumps({"v": 2, "t": "arm"})
+
+
+def publishes(actions):
+    return [v for k, v in actions if k == "publish"]
+
+
+def calls(actions):
+    return [v for k, v in actions if k == "call"]
+
+
+def sends(actions, t=None):
+    return [v for k, v in actions if k == "send" and (t is None or v["t"] == t)]
+
+
+def armed_core():
+    c = BridgeCore()
+    c.process_lines([ARM], 0.0)
+    c.on_arm_result(True, "ok")
+    return c
+
+
+# ---------------------------------------------------------------- arme
+def test_no_publica_sin_arm_de_la_sesion():
+    c = BridgeCore()
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.0)) == []
+
+
+def test_arm_publica_cero_llama_y_responde():
+    c = BridgeCore()
+    a = c.process_lines([ARM], 0.0)
+    assert publishes(a) == [ZERO] and calls(a) == ["arm"]
+    r = c.on_arm_result(True, "Rearmado")
+    assert publishes(r) == [ZERO]                       # neutral tras armar
+    assert sends(r, "arm_result")[0]["success"] is True
+    assert c.session_armed
+
+
+def test_arm_fallido_no_habilita():
+    c = BridgeCore()
+    c.process_lines([ARM], 0.0)
+    r = c.on_arm_result(False, "paro activo")
+    assert sends(r, "arm_result")[0] == {"v": 2, "t": "arm_result", "success": False,
+                                         "message": "paro activo"}
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.1)) == []
+
+
+def test_arm_repetido_mientras_espera_se_ignora():
+    c = BridgeCore()
+    c.process_lines([ARM], 0.0)
+    assert c.process_lines([ARM], 0.01) == []
+
+
+# ---------------------------------------------------------------- cmd
+def test_publica_cmd_armado():
+    c = armed_core()
+    assert publishes(c.process_lines([cmd(0, 0.1, -0.05, 0.3)], 0.0)) == [(0.1, -0.05, 0.3)]
+
+
+def test_saturacion_ros06():
+    c = armed_core()
+    p = publishes(c.process_lines([cmd(0, 5.0, -5.0, 9.0)], 0.0))
+    assert p == [(0.35, -0.35, 0.60)]
+
+
+def test_valores_no_finitos_o_no_numericos_van_a_cero():
+    c = armed_core()
+    m = {"v": 2, "t": "cmd", "seq": 0, "linear": {"x": float("nan"), "y": "rapido"},
+         "angular": {"z": float("inf")}}
+    assert publishes(c.process_lines([json.dumps(m)], 0.0)) == [ZERO]
+
+
+def test_anti_atraso_solo_aplica_el_ultimo_seq():
+    c = armed_core()
+    a = c.process_lines([cmd(1, 0.1), cmd(3, 0.3), cmd(2, 0.2)], 0.0)
+    assert publishes(a) == [(0.3, 0.0, 0.0)]
+    assert c.dropped == 2
+
+
+def test_cmd_viejo_respecto_al_aplicado_se_descarta():
+    c = armed_core()
+    c.process_lines([cmd(5, 0.1)], 0.0)
+    assert publishes(c.process_lines([cmd(4, 0.2)], 0.05)) == []
+    assert c.dropped == 1
+
+
+# ---------------------------------------------------------------- ROS-05
+def test_descarta_json_invalido_v_y_t_desconocidos():
+    c = armed_core()
+    lines = ["no es json", json.dumps({"v": 1, "t": "cmd", "seq": 0}),
+             json.dumps({"v": 2, "t": "baile"}), json.dumps([1, 2]),
+             json.dumps({"v": 2, "t": "cmd"})]
+    assert c.process_lines(lines, 0.0) == []
+
+
+# ---------------------------------------------------------------- watchdog
+def test_watchdog_publica_cero_una_vez():
+    c = armed_core()
+    c.process_lines([cmd(0, 0.2)], 0.0)
+    assert ZERO not in publishes(c.tick(0.25))
+    a = c.tick(0.31)
+    assert publishes(a) == [ZERO]
+    assert c.watchdog_fired
+    assert publishes(c.tick(0.5)) == []          # no repite
+
+
+def test_watchdog_no_actua_si_el_ultimo_fue_cero():
+    c = armed_core()
+    c.process_lines([cmd(0)], 0.0)
+    assert publishes(c.tick(5.0)) == []
+
+
+def test_watchdog_menor_que_el_del_gate():
+    assert bridge.WATCHDOG_S < 0.5
+
+
+# ---------------------------------------------------------------- e-stop
+def test_estop_cero_desarma_e_ignora_cmd():
+    c = armed_core()
+    a = c.process_lines([estop(True)], 0.0)
+    assert publishes(a) == [ZERO] and calls(a) == ["disarm"]
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.1)) == []
+
+
+def test_estop_repetido_no_vuelve_a_llamar_disarm():
+    c = armed_core()
+    c.process_lines([estop(True)], 0.0)
+    assert calls(c.process_lines([estop(True)], 0.1)) == []
+
+
+def test_liberar_estop_no_arma():
+    c = armed_core()
+    c.process_lines([estop(True)], 0.0)
+    c.process_lines([estop(False)], 0.1)
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.2)) == []
+
+
+def test_estop_y_cmd_en_el_mismo_lote():
+    c = armed_core()
+    a = c.process_lines([cmd(0, 0.2), estop(True)], 0.0)
+    assert (0.2, 0.0, 0.0) not in publishes(a)
+
+
+# ---------------------------------------------------------------- ROS-02
+def test_no_publica_con_otros_publicadores():
+    c = armed_core()
+    c.other_publishers = 1
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.0)) == []
+
+
+def test_otro_publicador_en_movimiento_para():
+    c = armed_core()
+    c.process_lines([cmd(0, 0.1)], 0.0)
+    c.other_publishers = 1
+    assert publishes(c.tick(0.05)) == [ZERO]
+
+
+# ---------------------------------------------------------------- mensajes de salida
+def test_ready_y_state():
+    c = BridgeCore(ros_domain_id=37)
+    r = sends(c.ready(), "ready")[0]
+    assert r["topic"] == "/cmd_vel_nav" and r["msg_type"] == "geometry_msgs/msg/Twist"
+    assert r["gate_state"] is None and r["ros_domain_id"] == 37
+    assert len(sends(c.tick(0.0), "state")) == 1
+    assert sends(c.tick(0.5), "state") == []
+    assert len(sends(c.tick(1.0), "state")) == 1
+
+
+def test_eof_publica_cero():
+    c = armed_core()
+    c.process_lines([cmd(0, 0.2)], 0.0)
+    assert publishes(c.on_eof()) == [ZERO]
+    assert not c.moving

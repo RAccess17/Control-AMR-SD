@@ -32,8 +32,11 @@ Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él
 **Criterio de salida:** controles del mando documentados ✔ y latencia medida (< 100 ms, RNF-01), con el efecto de las pérdidas en TCP caracterizado.
 
 ## Fase 2 — Versión mínima segura (MVP)
-- [ ] `deck/`: capas input, mapping, safety, controller, protocol, transport, con pruebas pytest.
-- [ ] `nuc_bridge/`: `bridge.py` (stdin JSON → `/cmd_vel_nav` con `rclpy`) con watchdog, e-stop/arme, anti-atraso, EOF y detección de otros publicadores (ROS-01…09).
+- [x] `deck/`: capas input, mapping, safety, controller, protocol, transport y ui (OLED), con pruebas pytest.
+- [x] Prueba integrada sin robot (dominio 99, gate falso): [informe](pruebas/2026-11-27-mvp-dominio99.md).
+- [x] `nuc_bridge/`: `bridge.py` (stdin JSON → `/cmd_vel_nav` con `rclpy`) con watchdog, e-stop/arme, anti-atraso, EOF y detección de otros publicadores (ROS-01…09).
+- [x] Ver en vivo: cero inmediato al soltar LB, corte de sesión simulado (watchdog, anti-atraso, cero al morir la sesión) y pantalla en negro por inactividad.
+- [ ] Corte real del WiFi (en la Fase 3, con la app fuera de pantalla completa o con un temporizador).
 - [ ] Probar un mapeo completo teleoperado (uso previsto).
 
 **Criterio de salida:** todos los requisitos **M** verificados según la columna "Verificación".

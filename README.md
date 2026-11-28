@@ -10,3 +10,14 @@ Teleoperación opcional del AMR del reto desde una Steam Deck, para entrenamient
 - [Interfaz de teleoperación (ICD, SSH)](docs/interfaz-teleop.md)
 - [Arquitectura](docs/arquitectura.md)
 - [Decisiones (ADR)](docs/decisiones/)
+
+## Uso rápido
+En la Deck (modo escritorio), con `~/deck-teleop-venv` (pygame-ce) y el código en `~/deck-teleop`:
+```bash
+cd ~/deck-teleop/deck && ~/deck-teleop-venv/bin/python -m deck_teleop --domain 99   # prueba aislada
+```
+- Sin `--domain`, usa el dominio del equipo (37): solo con el equipo de acuerdo y la base corriendo.
+- `--dry-run` no se conecta a la NUC; `--no-ui` corre sin ventana.
+- Controles: **Start** arma · **LB** (mantener) mueve · stick izq. = adelante/lateral · stick der. = giro · **B** paro · salir: tocar «Salir» o View + X 2 s.
+
+En la NUC, el puente va en `~/deck_teleop/bridge.py` (lo lanza la sesión SSH). Pruebas: `python3 -m pytest deck/tests nuc_bridge/tests`.

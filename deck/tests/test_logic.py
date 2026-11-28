@@ -1,0 +1,208 @@
+"""Pruebas de la lógica de la Deck sin mando ni red (RNF-04). Ejecutar: python3 -m pytest deck/tests"""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from deck_teleop import config, protocol  # noqa: E402
+from deck_teleop.controller import Controller, SlewRateLimiter  # noqa: E402
+from deck_teleop.mapping import shape, to_velocity  # noqa: E402
+from deck_teleop.models import GamepadState, LinkStatus  # noqa: E402
+from deck_teleop.safety import Safety  # noqa: E402
+
+
+def gp(lx=0.0, ly=0.0, rx=0.0, buttons=(), connected=True):
+    return GamepadState(connected=connected, lx=lx, ly=ly, rx=rx, buttons=frozenset(buttons))
+
+
+def armed_link():
+    return LinkStatus(connected=True, ready=True, armed=True, gate_state="ARMED")
+
+
+def cmds(msgs):
+    return [m for m in msgs if m["t"] == "cmd"]
+
+
+# ---------------------------------------------------------------- config
+def test_config_por_defecto_igual_al_toml():
+    here = os.path.join(os.path.dirname(__file__), "..", "config", "default.toml")
+    assert config.load(here) == config.load(None)
+
+
+def test_config_satura_a_los_techos():
+    c = config.from_dict({"control": {"max_linear": 2.0, "max_angular": 5.0}})
+    assert c.control.max_linear == config.CEIL_LINEAR == 0.35
+    assert c.control.max_angular == config.CEIL_ANGULAR == 0.60
+
+
+@pytest.mark.parametrize("data", [
+    {"control": {"max_linear": -1}}, {"control": {"deadzone": 1.0}},
+    {"control": {"inventado": 1}}, {"otra": {}}, {"ssh": {"host": 3}},
+])
+def test_config_invalida(data):
+    with pytest.raises(ValueError):
+        config.from_dict(data)
+
+
+# ---------------------------------------------------------------- mapping
+def test_zona_muerta_y_extremos():
+    assert shape(0.1, 0.12, 0.3) == 0.0
+    assert shape(1.0, 0.12, 0.3) == pytest.approx(1.0)
+    assert shape(-1.0, 0.12, 0.3) == pytest.approx(-1.0)
+    assert shape(float("nan"), 0.12, 0.3) == 0.0
+
+
+def test_signos_rep103():
+    cfg = config.load(None)
+    v = to_velocity(gp(ly=-1.0), cfg)          # stick izq. arriba
+    assert v.vx == pytest.approx(cfg.control.max_linear) and v.vy == 0 and v.wz == 0
+    assert to_velocity(gp(lx=1.0), cfg).vy == pytest.approx(-cfg.control.max_linear)   # derecha → y−
+    assert to_velocity(gp(rx=1.0), cfg).wz == pytest.approx(-cfg.control.max_angular)  # horario → z−
+
+
+# ---------------------------------------------------------------- safety
+def test_deadman():
+    s = Safety()
+    s.update(gp(buttons=["leftshoulder"]))
+    assert s.state == "OK"
+    s.update(gp())
+    assert s.state == "NO_DEADMAN"
+
+
+def test_estop_enclavado_y_reset():
+    s = Safety()
+    assert s.update(gp(buttons=["b"])) == ["estop_on"]
+    s.update(gp())
+    assert s.state == "ESTOP"                                  # soltar B no libera
+    s.update(gp(buttons=["start", "leftshoulder"]))
+    assert s.state == "ESTOP"                                  # Start con LB no libera
+    s.update(gp())
+    assert s.update(gp(buttons=["start"])) == ["reset"]
+    assert s.state == "NO_DEADMAN"
+
+
+def test_start_mantenido_no_repite_reset():
+    s = Safety()
+    assert s.update(gp(buttons=["start"])) == ["reset"]
+    assert s.update(gp(buttons=["start"])) == []
+
+
+def test_mando_desconectado():
+    s = Safety()
+    s.update(gp(buttons=["leftshoulder"]))
+    s.update(gp(connected=False))
+    assert s.state == "DISCONNECTED" and not s.motion_allowed
+
+
+# ---------------------------------------------------------------- controller
+def test_no_envia_cmd_sin_armar():
+    c = Controller(config.load(None))
+    link = LinkStatus(connected=True, ready=True, armed=False)
+    out = c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)
+    assert cmds(out) == []
+    assert out[0]["t"] == "estop" and out[0]["active"] is False   # estado del e-stop al inicio
+
+
+def test_start_envia_arm():
+    c = Controller(config.load(None))
+    out = c.tick(gp(buttons=["start"]), LinkStatus(connected=True, ready=True), 0.0, 0.05)
+    assert [m["t"] for m in out] == ["estop", "arm"]
+
+
+def test_rampa_al_acelerar():
+    cfg = config.load(None)
+    c = Controller(cfg)
+    link = armed_link()
+    out = c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)
+    vx = cmds(out)[0]["linear"]["x"]
+    assert vx == pytest.approx(cfg.control.max_linear_accel * 0.05)     # 0.025, no 0.20
+
+
+def test_soltar_deadman_cero_inmediato_rafaga_y_silencio():
+    cfg = config.load(None)
+    c = Controller(cfg)
+    link = armed_link()
+    t = 0.0
+    for _ in range(40):                       # 2 s acelerando
+        c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, t, 0.05)
+        t += 0.05
+    out = c.tick(gp(ly=-1.0), link, t, 0.05)  # suelta LB
+    assert cmds(out)[0]["linear"]["x"] == 0.0
+    burst = 1
+    t += 0.05
+    while t < 2.0 + cfg.control.stop_burst_s + 0.5:
+        n = len(cmds(c.tick(gp(), link, t, 0.05)))
+        burst += n
+        t += 0.05
+    assert 9 <= burst <= 11                   # ≈ 0.5 s a 20 Hz
+    assert cmds(c.tick(gp(), link, t + 1, 0.05)) == []
+
+
+def test_estop_cero_y_mensaje():
+    c = Controller(config.load(None))
+    link = armed_link()
+    c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)
+    out = c.tick(gp(ly=-1.0, buttons=["leftshoulder", "b"]), link, 0.05, 0.05)
+    est = [m for m in out if m["t"] == "estop"]
+    assert est and est[0]["active"] is True
+    assert all(m["linear"]["x"] == 0.0 for m in cmds(out))
+    assert link.armed is False
+
+
+def test_otros_publicadores_bloquean():
+    c = Controller(config.load(None))
+    link = armed_link()
+    link.other_publishers = 1
+    assert cmds(c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)) == []
+
+
+def test_seq_creciente_y_reinicio_de_sesion():
+    c = Controller(config.load(None))
+    link = armed_link()
+    seqs = [cmds(c.tick(gp(buttons=["leftshoulder"]), link, i * 0.05, 0.05))[0]["seq"] for i in range(3)]
+    assert seqs == [0, 1, 2]
+    c.reset_session()
+    assert cmds(c.tick(gp(buttons=["leftshoulder"]), link, 1.0, 0.05))[0]["seq"] == 0
+
+
+def test_slew():
+    r = SlewRateLimiter(1.0)
+    assert r.step(5.0, 0.1) == pytest.approx(0.1)
+    assert r.step(-5.0, 0.1) == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------- protocolo
+def test_cmd_cumple_icd():
+    from deck_teleop.models import VelocityCommand
+    m = protocol.cmd(7, VelocityCommand(0.1, -0.05, 0.3), 1.0)
+    assert m == {"v": 2, "t": "cmd", "stamp": 1.0, "seq": 7,
+                 "linear": {"x": 0.1, "y": -0.05, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.3}}
+    assert protocol.encode(m).endswith("\n") and json.loads(protocol.encode(m)) == m
+
+
+def test_decode_y_apply():
+    link = LinkStatus()
+    assert protocol.decode("basura") is None
+    assert protocol.decode('{"v":1,"t":"ready"}') is None
+    m = protocol.decode('{"v":2,"t":"ready","gate_state":"BLOCKED","other_publishers":0}')
+    protocol.apply(m, link)
+    assert link.ready and not link.armed and link.gate_state == "BLOCKED"
+    protocol.apply({"v": 2, "t": "arm_result", "success": True, "message": "ok"}, link)
+    assert link.armed
+    protocol.apply({"v": 2, "t": "state", "session_armed": False, "gate_state": "FAULT"}, link)
+    assert not link.armed and link.gate_state == "FAULT"
+
+
+# ---------------------------------------------------------------- contrato con el puente
+def test_lo_que_envia_la_deck_lo_acepta_el_puente():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "nuc_bridge"))
+    from bridge import BridgeCore
+    from deck_teleop.models import VelocityCommand
+    core = BridgeCore()
+    lines = [protocol.encode(protocol.estop(False)), protocol.encode(protocol.arm())]
+    assert any(k == "call" for k, _ in core.process_lines(lines, 0.0))
+    core.on_arm_result(True, "ok")
+    acts = core.process_lines([protocol.encode(protocol.cmd(0, VelocityCommand(0.1, 0.0, -0.2)))], 0.1)
+    assert ("publish", (0.1, 0.0, -0.2)) in acts

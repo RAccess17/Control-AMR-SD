@@ -1,0 +1,131 @@
+"""deck-teleop: teleoperación de la base del AMR desde la Steam Deck (ICD v1.0).
+
+Uso:
+  python -m deck_teleop [--config archivo.toml] [--dry-run] [--no-ui] [--domain N]
+
+  --dry-run   sin NUC: imprime los mensajes y simula un puente que responde
+  --no-ui     sin ventana (por consola)
+  --domain N  sobrescribe ssh.ros_domain_id (p. ej. 99 para probar aislado del equipo)
+"""
+import argparse
+import os
+import sys
+import time
+
+from . import protocol
+from .config import load
+from .controller import Controller
+from .models import LinkStatus
+
+
+def log(msg):
+    print(f"[deck-teleop] {msg}", file=sys.stderr, flush=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="deck_teleop", description="Teleop del AMR desde la Steam Deck")
+    ap.add_argument("--config")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-ui", action="store_true")
+    ap.add_argument("--domain", type=int)
+    ap.add_argument("--max-time", type=float, default=0.0, help="salir tras N s (pruebas)")
+    args = ap.parse_args(argv)
+
+    cfg = load(args.config)
+    if args.domain is not None:
+        cfg.ssh.ros_domain_id = args.domain
+    ui_on = cfg.ui.enabled and not args.no_ui
+    if not ui_on:
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+
+    import pygame
+    from .input import GamepadSource
+    from .transport import ConsoleTransport, SshTransport
+
+    pygame.init()
+    src = GamepadSource()
+    ui = None
+    if ui_on:
+        from .ui import Ui
+        ui = Ui(cfg)
+    else:
+        pygame.display.set_mode((1, 1))   # necesario para la cola de eventos con el driver dummy
+
+    transport = ConsoleTransport(log) if args.dry_run else SshTransport(cfg.ssh, log)
+    link = LinkStatus()
+    ctrl = Controller(cfg)
+    period = 1.0 / cfg.control.rate_hz
+    t_start = time.monotonic()
+    last_try = -1e9
+    exit_hold = None
+    prev = time.monotonic()
+    log(f"inicio: host={cfg.ssh.host} dominio={cfg.ssh.ros_domain_id} dry_run={args.dry_run}")
+
+    def connect(now):
+        nonlocal last_try
+        last_try = now
+        link.__init__()
+        ctrl.reset_session()
+        try:
+            transport.start()
+            link.connected = True
+            log("sesión abierta, esperando 'ready'...")
+        except OSError as e:
+            log(f"no se pudo lanzar ssh: {e}")
+
+    running = True
+    try:
+        while running:
+            now = time.monotonic()
+            dt, prev = now - prev, now
+            for ev in pygame.event.get():
+                if ev.type == pygame.QUIT or (ui and ui.wants_exit(ev)):
+                    running = False
+                src.handle_event(ev)
+            gp = src.read(now)
+
+            # salida con View + X sostenidos 2 s (no usa Start, que arma el gate)
+            if gp.pressed("back") and gp.pressed("x"):
+                exit_hold = exit_hold or now
+                if now - exit_hold > 2.0:
+                    running = False
+            else:
+                exit_hold = None
+
+            # enlace
+            if not transport.alive():
+                if link.connected:
+                    log("sesión SSH cerrada")
+                link.connected = link.ready = link.armed = False
+                if now - last_try >= cfg.ssh.reconnect_s:
+                    connect(now)
+            else:
+                for m in transport.receive():
+                    protocol.apply(m, link)
+                    if m["t"] == "arm_result":
+                        log(f"arm_result: {m.get('success')} {m.get('message')}")
+                if not link.ready and now - transport.started_at > cfg.ssh.ready_timeout_s:
+                    log("sin 'ready' a tiempo: se cierra y se reintenta")
+                    transport.close()
+
+            for m in ctrl.tick(gp, link, now, dt):
+                if not transport.send(m):
+                    break
+
+            if ui:
+                idle = now - src.last_activity > cfg.ui.idle_blank_s
+                ui.draw(ctrl.safety.state, link, ctrl.output, idle)
+            if args.max_time and now - t_start > args.max_time:
+                running = False
+            time.sleep(max(0.0, period - (time.monotonic() - now)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        transport.close()
+        pygame.quit()
+        log("fin")
+
+
+if __name__ == "__main__":
+    main()

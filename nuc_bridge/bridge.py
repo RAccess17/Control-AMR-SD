@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.0).
+
+Lo lanza la propia sesión SSH de la Deck; vive solo mientras dura la sesión.
+- stdin:  líneas JSON de la Deck (`cmd`, `estop`, `arm`).
+- stdout: líneas JSON hacia la Deck (`ready`, `arm_result`, `state`).
+- stderr: log en texto.
+
+Entra a la cadena del equipo por `/cmd_vel_nav` (Twist), así que todo pasa por su
+`motion_safety_gate`. No publica en topics de otros nodos ni toca su configuración.
+
+Estructura: `BridgeCore` es lógica pura (sin ROS, probada con pytest); `main()` la conecta a rclpy.
+Dependencias: solo Python estándar + rclpy, geometry_msgs, std_msgs, std_srvs (ROS-07).
+"""
+import argparse
+import json
+import math
+import queue
+import signal
+import sys
+import threading
+import time
+
+SCHEMA_V = 2
+MAX_LINEAR = 0.35     # m/s, techo bajo los 0.40 del gate (ADR-0003)
+MAX_ANGULAR = 0.60    # rad/s, techo bajo los 0.70 del gate (ADR-0003)
+WATCHDOG_S = 0.30     # ROS-01: menor que los 0.5 s del gate
+EOF_ZERO_S = 0.30     # ROS-04
+STATE_PERIOD_S = 1.0
+ZERO = (0.0, 0.0, 0.0)
+
+
+def log(msg):
+    try:
+        print(f"[deck_teleop_bridge] {msg}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass   # stderr cerrado (se cayó la sesión SSH): el log no debe tumbar el puente
+
+
+def _clamp(v, m):
+    if not isinstance(v, (int, float)) or not math.isfinite(v):
+        return 0.0
+    return max(-m, min(m, float(v)))
+
+
+def saturate(msg):
+    """ROS-06: (vx, vy, wz) saturados; el resto de los campos se descarta (queda en cero)."""
+    lin = msg.get("linear") or {}
+    ang = msg.get("angular") or {}
+    return (_clamp(lin.get("x", 0.0), MAX_LINEAR),
+            _clamp(lin.get("y", 0.0), MAX_LINEAR),
+            _clamp(ang.get("z", 0.0), MAX_ANGULAR))
+
+
+def is_zero(cmd):
+    return all(abs(c) <= 1e-9 for c in cmd)
+
+
+class BridgeCore:
+    """Lógica del puente, sin E/S. Cada método devuelve una lista de acciones:
+
+    ("publish", (vx, vy, wz))   publicar en el topic de velocidad
+    ("call", "arm" | "disarm")  llamar al servicio del gate
+    ("send", dict)              escribir una línea JSON hacia la Deck
+    """
+
+    def __init__(self, topic="/cmd_vel_nav", ros_distro="jazzy", ros_domain_id=None):
+        self.topic = topic
+        self.ros_distro = ros_distro
+        self.ros_domain_id = ros_domain_id
+        self.session_armed = False   # la sesión nunca arma sola: hace falta `arm` (ROS-04, ICD 4.3)
+        self.estop = False
+        self.arm_pending = False
+        self.last_seq = -1
+        self.last_cmd_rx = None
+        self.moving = False          # el último comando publicado no fue cero
+        self.dropped = 0
+        self.watchdog_fired = False
+        self.gate_state = None
+        self.motion_enabled = None
+        self.other_publishers = 0
+        self.last_state_tx = None
+
+    # ------------------------------------------------------------ salida inicial
+    def ready(self):
+        return [("send", {"v": SCHEMA_V, "t": "ready", "ros_distro": self.ros_distro,
+                          "ros_domain_id": self.ros_domain_id, "topic": self.topic,
+                          "msg_type": "geometry_msgs/msg/Twist", "gate_state": self.gate_state,
+                          "other_publishers": self.other_publishers})]
+
+    # ------------------------------------------------------------ entrada
+    @staticmethod
+    def parse(line):
+        """dict válido o None (ROS-05: JSON inválido, `v` o `t` desconocidos)."""
+        try:
+            msg = json.loads(line)
+        except (ValueError, TypeError):
+            log(f"descartado (JSON inválido): {line[:80]!r}")
+            return None
+        if not isinstance(msg, dict) or msg.get("v") != SCHEMA_V:
+            log(f"descartado (v desconocido): {str(line)[:80]!r}")
+            return None
+        if msg.get("t") not in ("cmd", "estop", "arm"):
+            log(f"descartado (t desconocido): {str(line)[:80]!r}")
+            return None
+        return msg
+
+    def process_lines(self, lines, now):
+        """Procesa todo lo que llegó en este ciclo. Anti-atraso: de los `cmd` solo se aplica
+        el de mayor `seq`; `estop` y `arm` se aplican todos, en orden."""
+        actions = []
+        best = None
+        for line in lines:
+            msg = self.parse(line)
+            if msg is None:
+                continue
+            if msg["t"] == "cmd":
+                seq = msg.get("seq")
+                if not isinstance(seq, int):
+                    log("descartado (cmd sin seq entero)")
+                    continue
+                if best is not None:
+                    self.dropped += 1
+                    if seq <= best.get("seq", -1):
+                        continue
+                best = msg
+            elif msg["t"] == "estop":
+                actions += self.on_estop(bool(msg.get("active")))
+            elif msg["t"] == "arm":
+                actions += self.on_arm()
+        if best is not None:
+            actions += self.on_cmd(best, now)
+        return actions
+
+    def on_cmd(self, msg, now):
+        seq = msg["seq"]
+        if seq <= self.last_seq:
+            self.dropped += 1          # atrasado respecto a lo ya aplicado
+            return []
+        self.last_seq = seq
+        self.last_cmd_rx = now
+        self.watchdog_fired = False
+        if self.estop or not self.session_armed or self.other_publishers > 0:
+            return []
+        cmd = saturate(msg)
+        self.moving = not is_zero(cmd)
+        return [("publish", cmd)]
+
+    def on_estop(self, active):
+        if active:
+            was = self.estop
+            self.estop = True
+            self.session_armed = False
+            self.moving = False
+            acts = [("publish", ZERO)]
+            if not was:
+                acts.append(("call", "disarm"))
+            return acts
+        self.estop = False        # liberar el e-stop no arma: hace falta `arm`
+        return []
+
+    def on_arm(self):
+        if self.arm_pending:
+            return []
+        self.estop = False
+        self.arm_pending = True
+        self.moving = False
+        return [("publish", ZERO), ("call", "arm")]
+
+    def on_arm_result(self, success, message):
+        self.arm_pending = False
+        self.session_armed = bool(success)
+        acts = []
+        if success:
+            acts.append(("publish", ZERO))   # el gate exige un comando neutral tras armar
+        acts.append(("send", {"v": SCHEMA_V, "t": "arm_result", "success": bool(success),
+                              "message": str(message)}))
+        return acts
+
+    # ------------------------------------------------------------ periódico
+    def tick(self, now):
+        acts = []
+        # ROS-01: watchdog
+        if (self.moving and self.last_cmd_rx is not None
+                and now - self.last_cmd_rx > WATCHDOG_S):
+            self.moving = False
+            self.watchdog_fired = True
+            acts.append(("publish", ZERO))
+            log("watchdog: sin cmd en %.0f ms -> cero" % (WATCHDOG_S * 1000))
+        # ROS-02: si aparecen otros publicadores en pleno movimiento, parar
+        if self.moving and self.other_publishers > 0:
+            self.moving = False
+            acts.append(("publish", ZERO))
+            log("otro publicador en el topic -> cero y sin publicar")
+        if self.last_state_tx is None or now - self.last_state_tx >= STATE_PERIOD_S:
+            self.last_state_tx = now
+            acts.append(("send", self.state_msg()))
+        return acts
+
+    def state_msg(self):
+        return {"v": SCHEMA_V, "t": "state", "last_seq": self.last_seq, "estop": self.estop,
+                "watchdog": self.watchdog_fired, "dropped": self.dropped,
+                "gate_state": self.gate_state, "motion_enabled": self.motion_enabled,
+                "other_publishers": self.other_publishers, "session_armed": self.session_armed}
+
+    def on_eof(self):
+        """ROS-04: el que llama publica cero durante EOF_ZERO_S y termina."""
+        self.moving = False
+        return [("publish", ZERO)]
+
+
+# ============================================================ ROS 2
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--topic", default="/cmd_vel_nav")
+    ap.add_argument("--arm-service", default="/tlaloc/arm_motion")
+    ap.add_argument("--disarm-service", default="/tlaloc/disarm_motion")
+    ap.add_argument("--state-topic", default="/tlaloc/motion_state")
+    ap.add_argument("--enabled-topic", default="/tlaloc/motion_enabled")
+    ap.add_argument("--rate-hz", type=float, default=50.0)
+    args = ap.parse_args(argv)
+
+    import os
+    import rclpy
+    from geometry_msgs.msg import Twist
+    from std_msgs.msg import Bool, String
+    from std_srvs.srv import Trigger
+
+    rclpy.init()
+    node = rclpy.create_node("deck_teleop_bridge")   # ROS-09: nombre propio
+    pub = node.create_publisher(Twist, args.topic, 10)
+    clients = {"arm": node.create_client(Trigger, args.arm_service),
+               "disarm": node.create_client(Trigger, args.disarm_service)}
+    domain = os.environ.get("ROS_DOMAIN_ID")
+    core = BridgeCore(args.topic, os.environ.get("ROS_DISTRO", "?"),
+                      int(domain) if domain and domain.isdigit() else None)
+    lock = threading.RLock()
+
+    def on_state(msg):
+        core.gate_state = msg.data
+
+    def on_enabled(msg):
+        core.motion_enabled = bool(msg.data)
+
+    node.create_subscription(String, args.state_topic, on_state, 10)
+    node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
+
+    # Se cerró la sesión (stdout roto, SIGHUP/SIGTERM): hay que publicar cero y salir.
+    # Sin esto, el primer `state` tras caerse la SSH lanzaba BrokenPipeError y el proceso
+    # moría sin publicar cero (encontrado en la prueba del 2026-11-27).
+    closed = threading.Event()
+
+    def send(obj):
+        if closed.is_set():
+            return
+        try:
+            sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            closed.set()
+
+    def on_signal(signum, _frame):
+        closed.set()
+
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, on_signal)
+
+    def publish(cmd):
+        t = Twist()
+        t.linear.x, t.linear.y, t.angular.z = cmd
+        pub.publish(t)
+
+    def call(name):
+        cli = clients[name]
+        if not cli.service_is_ready():
+            log(f"servicio {name} no disponible")
+            if name == "arm":
+                run(core.on_arm_result(False, "servicio de arme no disponible (¿corre la base del robot?)"))
+            return
+        fut = cli.call_async(Trigger.Request())
+
+        def done(f):
+            res = f.result()
+            if name == "arm":
+                with lock:
+                    run(core.on_arm_result(res is not None and res.success,
+                                           res.message if res is not None else "sin respuesta"))
+            elif res is not None:
+                log(f"disarm: {res.message}")
+        fut.add_done_callback(done)
+
+    def run(actions):
+        for kind, val in actions:
+            if kind == "publish":
+                publish(val)
+            elif kind == "call":
+                call(val)
+            elif kind == "send":
+                send(val)
+
+    # stdin en un hilo: el lazo principal nunca se bloquea
+    lines = queue.Queue()
+    eof = threading.Event()
+
+    def reader():
+        for line in sys.stdin:
+            lines.put(line)
+        eof.set()
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def count_others():
+        return max(0, node.count_publishers(args.topic) - 1)
+
+    # esperar un momento a que el descubrimiento DDS vea a los demás
+    t_end = time.monotonic() + 0.5
+    while time.monotonic() < t_end:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    core.other_publishers = count_others()
+    run(core.ready())
+    log(f"listo: topic={args.topic} dominio={domain} otros_publicadores={core.other_publishers}")
+
+    period = 1.0 / args.rate_hz
+    last_count = time.monotonic()
+    try:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.0)
+            now = time.monotonic()
+            if now - last_count >= 1.0:
+                core.other_publishers = count_others()
+                last_count = now
+            batch = []
+            while True:
+                try:
+                    batch.append(lines.get_nowait())
+                except queue.Empty:
+                    break
+            with lock:
+                if batch:
+                    run(core.process_lines(batch, now))
+                run(core.tick(now))
+            if closed.is_set() or (eof.is_set() and lines.empty()):
+                log("sesión cerrada (EOF, stdout roto o señal): cero y salir")
+                break
+            time.sleep(period)
+    except KeyboardInterrupt:
+        pass
+    except Exception as e:      # cualquier fallo inesperado termina igual: en cero
+        log(f"error: {e!r}")
+    finally:
+        # ROS-04: siempre terminar publicando cero durante EOF_ZERO_S
+        core.on_eof()
+        t_end = time.monotonic() + EOF_ZERO_S
+        while time.monotonic() < t_end:
+            try:
+                publish(ZERO)
+            except Exception:
+                break
+            time.sleep(0.05)
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

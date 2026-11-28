@@ -11,6 +11,10 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 
 ## Estado actual
 - **Fase 0 cerrada** (2026-11-27): ICD **v1.0** aprobado por el equipo (`docs/interfaz-teleop.md`). Fase 1 casi cerrada.
+- **Fase 2 (MVP de la base) en curso:** `deck/` y `nuc_bridge/bridge.py` escritos, 45 pruebas pytest y
+  pruebas integradas sin robot en el dominio 99 (`docs/pruebas/2026-11-27-mvp-dominio99.md`), incluido el
+  corte de sesión simulado (watchdog, anti-atraso y cero al morir la sesión).
+  Probar SIEMPRE primero con `--domain 99` + `tools/gate_falso.py`; el dominio 37 solo con el equipo de acuerdo.
 - El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
   con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
 - ICD en **v1.0** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
@@ -20,8 +24,8 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 - Latencia preliminar (`docs/pruebas/2026-11-27-latencia-ssh.md`): p50 7 ms, p99 106 ms, picos aislados hasta ~400 ms.
 
 ## Pendientes inmediatos
-1. **Prioridad actual: control de la base (AMR)** → Fase 2 (MVP): `nuc_bridge/bridge.py` y app de la Deck
-   según el ICD v1.0. El brazo (ADR-0005, propuesta) queda en pausa; para su parte experimental se
+1. **Prioridad actual: control de la base (AMR)** → cerrar la Fase 2 (verificar en vivo lo pendiente del
+   informe) y pasar a la Fase 3 (banco con el robot real, con el equipo). El brazo (ADR-0005, propuesta) queda en pausa; para su parte experimental se
    eligió la variante C (solo IMU).
 2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
 3. Fase 1 pendiente: latencia con el robot en movimiento. Decidir si la dirección por inclinación entra al esquema (ADR nueva).
