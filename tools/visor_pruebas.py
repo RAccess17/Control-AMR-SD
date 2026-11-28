@@ -14,7 +14,10 @@ No publica nada ni se conecta a la NUC.
 
 Uso por SSH:
   XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 SDL_VIDEODRIVER=wayland \\
-    ~/deck-teleop-venv/bin/python visor_pruebas.py [tiempo_max_s] [--solo-giro]
+    ~/deck-teleop-venv/bin/python visor_pruebas.py [tiempo_max_s] [--solo-giro | --inclinacion]
+
+--inclinacion: medición estática del volante con el acelerómetro (centro, izquierda, derecha;
+3 s quieta en cada posición). Inclinación lateral = atan2(ax, √(ay² + az²)); + = izquierda.
 
 Signo del giroscopio: se integra la velocidad angular desde que empieza el movimiento hasta
 que la Deck queda quieta, y se reporta el ángulo neto (grados). Por eso se pide girar y
@@ -35,6 +38,7 @@ from pygame._sdl2 import controller  # noqa: E402
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 TIEMPO_MAX = float(ARGS[0]) if ARGS else 300.0
 SOLO_GIRO = "--solo-giro" in sys.argv
+SOLO_INCLINACION = "--inclinacion" in sys.argv
 NEGRO = (0, 0, 0)
 GRIS = (150, 150, 150)
 GRIS_OSC = (70, 70, 70)
@@ -125,14 +129,24 @@ pasos = [
     Paso("Volante a la DERECHA", "Vuelve al centro y quieto; luego gira a la derecha y MANTÉN"),
     Paso("Cabeceo hacia ti", "Vuelve al centro y quieto; inclina la parte de arriba hacia ti y MANTÉN"),
     Paso("Reposo", "Deja la Deck quieta sobre la mesa (se miden 5 s de ruido)"),
+    Paso("Inclinación: CENTRO", "Sostén la Deck como para jugar, derecha, y quédate quieto 3 s"),
+    Paso("Inclinación: IZQUIERDA", "Inclínala como volante a la IZQUIERDA (~30°) y quédate quieto 3 s"),
+    Paso("Inclinación: DERECHA", "Ahora inclínala como volante a la DERECHA (~30°) y quieto 3 s"),
 ]
+incl_muestras = []
+incl_base = None
+
+
+def angulo_xz(a):
+    """Inclinación lateral (volante) en grados: + = izquierda. No depende del cabeceo."""
+    return math.degrees(math.atan2(a[0], math.hypot(a[1], a[2])))
 vistos = set()
 sticks = set()
 calma_desde = None
 reposo_muestras = []
 imu_activa = False
 salir_desde = None
-indice = 2 if SOLO_GIRO else 0
+indice = 6 if SOLO_INCLINACION else 2 if SOLO_GIRO else 0
 fin_desde = None
 angulo = 0.0          # grados integrados en el paso de giro actual
 girando = False
@@ -195,7 +209,8 @@ while ejecutando:
                 p.hecho, p.res = True, sorted(sticks)
         elif indice in (2, 3, 4):
             if not imu_activa:
-                p.hecho, p.res = True, "omitido: IMU en cero (¿Steam abierto?)"
+                if ahora - T0 > 2.0:  # dar tiempo a que lleguen los primeros datos de la IMU
+                    p.hecho, p.res = True, "omitido: IMU en cero (¿Steam abierto?)"
             else:
                 k = 0 if indice == 4 else 1  # cabeceo = eje X; volante = eje Y
                 quieto = g_norm < 0.3
@@ -219,9 +234,32 @@ while ejecutando:
                             calma_desde = None
                         elif calmo:  # se movió poco: reiniciar
                             girando, angulo = False, 0.0
+        elif indice in (6, 7, 8):
+            if not imu_activa:
+                if ahora - T0 > 2.0:  # dar tiempo a que lleguen los primeros datos de la IMU
+                    p.hecho, p.res = True, "omitido: IMU en cero (¿Steam abierto?)"
+            elif g_norm < 0.3:
+                incl_muestras.append(accel)
+                if len(incl_muestras) >= 180:  # ≈ 3 s a 60 fps
+                    media = [statistics.fmean(c) for c in zip(*incl_muestras)]
+                    p.res = {"accel_media": [round(v, 2) for v in media],
+                             "angulo_xz": round(angulo_xz(media), 1)}
+                    if indice == 6:
+                        incl_base = media
+                    else:
+                        d = angulo_xz(media) - angulo_xz(incl_base)
+                        d = (d + 180) % 360 - 180
+                        p.res |= {"delta_grados": round(d, 1), "signo": 1 if d > 0 else -1,
+                                  "delta_ax": round(media[0] - incl_base[0], 2)}
+                    log(paso=p.titulo, **p.res)
+                    p.hecho = True
+                    incl_muestras = []
+            else:
+                incl_muestras = []
         elif indice == 5:
             if not imu_activa:
-                p.hecho, p.res = True, "omitido: IMU en cero (¿Steam abierto?)"
+                if ahora - T0 > 2.0:  # dar tiempo a que lleguen los primeros datos de la IMU
+                    p.hecho, p.res = True, "omitido: IMU en cero (¿Steam abierto?)"
             elif g_norm < 0.2:
                 reposo_muestras.append((gyro, accel))
                 if len(reposo_muestras) >= 300:  # ≈ 5 s a 60 fps
@@ -258,6 +296,13 @@ while ejecutando:
                 r = pygame.Rect(60 + i * 140 + ox, 190 + oy, 120, 60)
                 pygame.draw.rect(pantalla, c, r, 0 if n in vistos else 2, border_radius=10)
                 texto(f_texto, n, NEGRO if n in vistos else GRIS, r.x + 20, r.y + 15, 0, 0)
+        if indice in (6, 7, 8) and imu_activa:
+            avance = len(incl_muestras) / 180
+            pygame.draw.rect(pantalla, GRIS_OSC, (60 + ox, 200 + oy, 400, 24), 2)
+            pygame.draw.rect(pantalla, VERDE, (62 + ox, 202 + oy, int(396 * avance), 20))
+            if incl_base is not None:
+                d = (angulo_xz(accel) - angulo_xz(incl_base) + 180) % 360 - 180
+                texto(f_texto, f"inclinación respecto al centro: {d:+.0f}°", GRIS, 500, 197, ox, oy)
         if indice in (2, 3, 4) and imu_activa:
             estado = ("gira y mantén" if listo_para_girar else "espera quieto...")
             texto(f_texto, f"{estado}   ángulo: {angulo:+.0f}°", GRIS, 60, 200, ox, oy)

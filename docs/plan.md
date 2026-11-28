@@ -23,7 +23,8 @@ Tareas:
 Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él.
 - [x] Leer el mando de la Deck con pygame-ce en modo escritorio: controles documentados con la API GameController ([prueba](pruebas/2026-11-27-mando-deck.md)).
 - [x] La lectura funciona con Steam Input activo y con Steam cerrado (SDL abre el mando físico por HIDAPI).
-- [ ] Giroscopio: funciona solo con Steam cerrado; ruido en reposo ≤ 0.01 rad/s. Falta el signo del volante (medición estática) y decidir si se usa (ADR nueva).
+- [x] IMU: funciona solo con Steam cerrado; ruido en reposo ≤ 0.01 rad/s; volante por inclinación con el acelerómetro (izquierda = `ax` +).
+- [ ] Decidir si la dirección por inclinación entra al esquema de control (ADR nueva).
 - [x] Pruebas visibles en la pantalla de la Deck por SSH ([`tools/visor_pruebas.py`](../tools/visor_pruebas.py)), con cuidado del OLED.
 - [ ] Sesión SSH Deck → NUC con eco (sin publicar en ROS): medición preliminar hecha ([prueba](pruebas/2026-11-27-latencia-ssh.md)); falta repetirla con el robot en movimiento y en varios puntos.
 - [x] Arranque de sesión (handshake + `source` de ROS 2): 1.0–2.3 s.
