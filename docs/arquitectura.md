@@ -8,12 +8,13 @@ flowchart LR
         T[deck-teleop]
     end
     subgraph NUC[NUC - ROS 2]
-        BR[bridge.py en ~/deck_teleop] --> MUX[twist_mux si ya existe<br/>o /cmd_vel directo] --> CTRL[Controlador base]
-        NAV[Nav2 - detenido al mapear] -.-> MUX
+        BR[bridge.py en ~/deck_teleop] --> CV[/cmd_vel_nav/] --> GATE[motion_safety_gate<br/>del equipo] --> CB[cmd_vel_bridge] --> MQ[(MQTT)] --> FW[Firmware S32K344]
+        NAV[Nav2 - detenido al mapear] -.-> CV
+        BR -. arm / disarm .-> GATE
     end
     T -- "SSH: cmd / estop (stdin)" --> BR
     BR -- "ready / state (stdout)" --> T
-    CTRL --> AMR[AMR]
+    FW --> AMR[AMR Tlaloc - mecanum]
 ```
 
 La Deck **no** corre ROS 2: abre una sesión SSH y manda líneas JSON al script

@@ -2,31 +2,34 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | 0.2 (BORRADOR — transporte SSH; pendiente revisar con el equipo y probar con la NUC encendida) |
+| Versión del documento | 0.3 (BORRADOR — adaptado a la NUC real; pendiente revisar con el equipo) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
 | Transporte | SSH (stdin/stdout), ver [ADR-0004](decisiones/0004-transporte-ssh.md). El archivo conserva el nombre `interfaz-mqtt.md` para no romper enlaces. |
+| Lado ROS 2 existente | [Relevamiento de la NUC](nuc-relevamiento.md) (2026-11-27) |
 
 > Este documento es el **contrato** entre ambos lados. Cualquier cambio en el
 > canal o en los mensajes se hace primero aquí, se incrementa la versión y después
 > se implementa. Cambios incompatibles ⇒ incrementar `v`.
 
-> **Uso previsto:** entrenamiento y mapeo. El modo normal del AMR es el autónomo;
-> la teleop no debe ser necesaria para operarlo ni dejar cambios en la NUC.
+> **Uso previsto:** entrenamiento y mapeo. El modo normal del AMR (Tlaloc, mecanum)
+> es el autónomo; la teleop no debe ser necesaria para operarlo ni interferir con
+> lo que ya existe en la NUC.
 
 ## 1. Conexión
 
 ### 1.1 Hosts
-| Equipo | Dirección | Usuario | Red |
-|---|---|---|---|
-| NUC (robot) | `10.43.94.69` | `ciberfisicos1` | WiFi del Tec |
-| NUC (robot) | `192.168.50.122` | `ciberfisicos1` | Router del robot |
-| Steam Deck | `steamdeck` (Tailscale) / DHCP en el WiFi del Tec | `deck` | — |
+| Equipo | Dirección | Usuario | Red | Verificado |
+|---|---|---|---|---|
+| NUC | `10.43.94.69` | `ciberfisicos1` | WiFi del Tec | Sí, desde la Deck (2026-11-27) |
+| NUC | `192.168.50.122` | `ciberfisicos1` | Router del robot (`eno1`) | No |
+| NUC | `100.89.36.8` | `ciberfisicos1` | Tailscale | No (alternativa si no coinciden en red) |
+| Steam Deck | `steamdeck` (Tailscale) / DHCP en el WiFi del Tec | `deck` | — | Sí |
 
-- **Ruta de operación:** Deck → NUC por SSH directo. Ambos tienen que estar en la misma red (pendiente §6).
+- **Ruta de operación:** Deck → NUC por SSH directo.
 - **Ruta de desarrollo/administración:** laptop → Deck (Tailscale) → NUC, con `ssh -J`.
-- En la Deck, `~/.ssh/config` define los alias `nuc` y `nuc-tec` (igual que en la laptop), así la IP no queda en el código.
+- En la Deck, `~/.ssh/config` define los alias `nuc` y `nuc-tec`, así la IP no queda en el código.
 
 ### 1.2 Comando de sesión
 La Deck lanza (valores configurables en `config/*.toml`, sección `[ssh]`):
@@ -34,16 +37,20 @@ La Deck lanza (valores configurables en `config/*.toml`, sección `[ssh]`):
 ```bash
 ssh -T -o BatchMode=yes -o ConnectTimeout=5 \
     -o ServerAliveInterval=1 -o ServerAliveCountMax=3 \
-    nuc 'bash -lc "source /opt/ros/{ros_distro}/setup.bash && exec python3 -u ~/deck_teleop/bridge.py --topic {topic}"'
+    nuc-tec 'ROS_DOMAIN_ID={ros_domain_id} bash -c "source /opt/ros/{ros_distro}/setup.bash && exec python3 -u ~/deck_teleop/bridge.py"'
 ```
 
-`{ros_distro}` y `{topic}` salen del TOML (`ssh.ros_distro`, `ssh.topic`); no se usa
-`$ROS_DISTRO` porque esa variable no existe hasta hacer el `source`.
+| Parámetro TOML | Valor actual | Origen |
+|---|---|---|
+| `ssh.host` | `nuc-tec` | Alias de `~/.ssh/config` |
+| `ssh.ros_distro` | `jazzy` | `/opt/ros/jazzy` |
+| `ssh.ros_domain_id` | `37` | `~/.bashrc` del equipo (no se carga en sesiones no interactivas, por eso se pasa explícito) |
 
-- `-T`: sin TTY, para que stdin/stdout sean un canal limpio de bytes.
-- `BatchMode=yes`: solo llave, nunca pide contraseña (si falla, la Deck lo reporta y no se queda colgada).
+- `-T`: sin TTY, para que stdin/stdout sean un canal limpio.
+- `BatchMode=yes`: solo llave, nunca pide contraseña.
 - `ServerAlive*`: detecta en ≈ 3 s una conexión muerta que TCP todavía no reporta.
-- `python3 -u`: sin búfer en stdout.
+- No se hace `source` del workspace del equipo: `bridge.py` solo usa `geometry_msgs`,
+  `std_msgs` y `std_srvs`, que vienen con ROS 2.
 
 ### 1.3 Autenticación y huella en la NUC
 - Llave ed25519 de la Deck agregada a `~/.ssh/authorized_keys` de `ciberfisicos1`. Opcional:
@@ -55,22 +62,45 @@ ssh -T -o BatchMode=yes -o ConnectTimeout=5 \
     ni el `~/.bashrc` ni variables de entorno globales (`ROS_DOMAIN_ID`, `RMW_*`…).
   - **No** se instalan ni actualizan paquetes del sistema (`apt`) ni de ROS que el equipo use.
   - **No** se reinician ni detienen nodos o servicios del equipo; detener Nav2 lo decide el equipo.
+  - **No** se publica en topics que son de otros nodos (`/tlaloc/estop`, `/tlaloc/cmd_vel_safe`,
+    `/tlaloc/localization_valid`…) ni en el broker MQTT.
   - Antes de cualquier cambio se revisa qué existe (solo lectura) y se documenta en el ICD
     qué se agregó y cómo quitarlo. Borrar `~/deck_teleop/` y la línea de `authorized_keys`
     debe dejar la NUC exactamente como estaba.
 - Ninguna contraseña ni llave privada en el repositorio.
 
-## 2. Canal
+## 2. Integración con ROS 2 (lo que ya existe)
+
+`bridge.py` entra a la cadena del equipo **por el mismo punto que su teleop de teclado**,
+así que todo comando pasa por `motion_safety_gate` ([detalle](nuc-relevamiento.md)):
+
+```
+Deck ──SSH──► bridge.py ─► /cmd_vel_nav ─► motion_safety_gate ─► /tlaloc/cmd_vel_safe ─► cmd_vel_bridge ─► MQTT ─► S32K344
+```
+
+| Interfaz | Tipo | Uso por `bridge.py` |
+|---|---|---|
+| `/cmd_vel_nav` | `geometry_msgs/msg/Twist` | **Publica** los comandos (`linear.x`, `linear.y`, `angular.z`) |
+| `/tlaloc/arm_motion` | `std_srvs/srv/Trigger` | **Llama** al recibir `arm` (Start en la Deck) |
+| `/tlaloc/disarm_motion` | `std_srvs/srv/Trigger` | **Llama** al recibir `estop` activo (B en la Deck) |
+| `/tlaloc/motion_state` | `std_msgs/msg/String` | **Lee** (`BLOCKED`/`ARMED`/`FAULT`) para reportarlo a la Deck |
+| `/tlaloc/motion_enabled` | `std_msgs/msg/Bool` | **Lee** para reportarlo a la Deck |
+
+Precondiciones de uso (las pone el equipo, no este proyecto):
+- La base del robot corriendo: `mapeo.launch.py` (mapeo) o `robot.launch.py`.
+- **Nav2 detenido** y `teleop_tlaloc` cerrado: no hay multiplexor y todos publican en `/cmd_vel_nav`.
+
+## 3. Canal
 
 | Flujo | Dirección | Formato | Uso |
 |---|---|---|---|
 | stdin de `bridge.py` | Deck → NUC | JSON por línea (`\n`), UTF-8 | Comandos |
-| stdout de `bridge.py` | NUC → Deck | JSON por línea | Estado del puente |
+| stdout de `bridge.py` | NUC → Deck | JSON por línea | Estado del puente y del gate |
 | stderr de `bridge.py` | NUC → Deck | Texto libre | Log (la Deck lo muestra/guarda, no lo interpreta) |
 
 Cada mensaje lleva un campo `t` (tipo). Un mensaje con `t` o `v` desconocidos se descarta y se registra (ROS-05).
 
-## 3. Mensajes (JSON, UTF-8, una línea cada uno)
+## 4. Mensajes (JSON, UTF-8, una línea cada uno)
 
 Campos comunes:
 - `v` (int): versión de esquema (`2`).
@@ -78,79 +108,105 @@ Campos comunes:
 - `stamp` (float): tiempo UNIX en segundos del emisor. **Informativo**; no se usa
   para validar frescura (los relojes no están sincronizados).
 
-### 3.1 Deck → NUC: `cmd`
+### 4.1 Deck → NUC: `cmd`
 Estructura espejo de `geometry_msgs/msg/Twist`.
 
 ```json
-{"v":2,"t":"cmd","seq":42,"stamp":1763680000.123,"linear":{"x":0.25,"y":0.0,"z":0.0},"angular":{"x":0.0,"y":0.0,"z":-0.4}}
+{"v":2,"t":"cmd","seq":42,"stamp":1763680000.123,"linear":{"x":0.15,"y":-0.05,"z":0.0},"angular":{"x":0.0,"y":0.0,"z":-0.3}}
 ```
 
 | Campo | Unidad | Rango | Notas |
 |---|---|---|---|
 | `seq` | — | entero creciente por sesión | Detectar pérdidas/atrasos; empieza en 0 en cada sesión |
-| `linear.x` | m/s | ±`max_linear` | + = adelante (REP-103) |
-| `angular.z` | rad/s | ±`max_angular` | + = giro antihorario (izquierda) |
+| `linear.x` | m/s | ±`max_linear` (≤ 0.35) | + = adelante (REP-103) |
+| `linear.y` | m/s | ±`max_linear` (≤ 0.35) | + = izquierda (REP-103). Base mecanum |
+| `angular.z` | rad/s | ±`max_angular` (≤ 0.60) | + = giro antihorario (izquierda) |
+| `linear.z`, `angular.x`, `angular.y` | — | siempre `0.0` | El gate marca FAULT si no son cero |
 
-### 3.2 Deck → NUC: `estop`
+Límites en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md): siempre por debajo
+de los del gate (0.40 m/s, 0.70 rad/s), porque superarlos provoca FAULT.
+
+### 4.2 Deck → NUC: `estop`
 ```json
 {"v":2,"t":"estop","stamp":1763680000.123,"active":true}
 ```
-Se envía al cambiar de estado y **una vez al inicio de cada sesión** (tras `ready`), para que el puente conozca el estado actual.
+- `active: true` ⇒ `bridge.py` publica cero, llama a `/tlaloc/disarm_motion` e ignora `cmd` hasta recibir `arm`.
+- Se envía al cambiar de estado y **una vez al inicio de cada sesión** (tras `ready`).
 
-### 3.3 NUC → Deck: `ready`
+### 4.3 Deck → NUC: `arm`
 ```json
-{"v":2,"t":"ready","ros_distro":"humble","topic":"/cmd_vel","msg_type":"geometry_msgs/msg/Twist"}
+{"v":2,"t":"arm","stamp":1763680000.123}
+```
+Lo envía la Deck al pulsar **Start** (con LB y B sueltos). `bridge.py` publica cero, llama
+a `/tlaloc/arm_motion` y, si tuvo éxito, publica un cero más (el gate exige un comando
+neutral después de armar). Responde con `arm_result`.
+**La sesión nunca arma el gate sola**: siempre hace falta Start.
+
+### 4.4 NUC → Deck: `ready`
+```json
+{"v":2,"t":"ready","ros_distro":"jazzy","ros_domain_id":37,"topic":"/cmd_vel_nav","msg_type":"geometry_msgs/msg/Twist","gate_state":"BLOCKED","other_publishers":0}
 ```
 `bridge.py` lo emite cuando ya creó el publicador. **La Deck no envía `cmd` antes de recibirlo**
-y muestra en pantalla el topic y el tipo, para que quien opera vea a dónde va el comando.
+y muestra en pantalla el topic, el estado del gate y si hay otros publicadores (§5, ROS-02).
+Si `gate_state` es `null`, la base del robot no está corriendo.
 
-### 3.4 NUC → Deck: `state` (opcional, 1 Hz)
+### 4.5 NUC → Deck: `arm_result`
 ```json
-{"v":2,"t":"state","last_seq":42,"estop":false,"watchdog":false,"dropped":3}
+{"v":2,"t":"arm_result","success":false,"message":"No se rearma: paro de emergencia activo o estado desconocido"}
 ```
-`dropped` = comandos atrasados descartados (§4, punto 4). Sirve para diagnosticar el WiFi.
+`message` es el texto que devuelve el gate; la Deck lo muestra tal cual.
 
-## 4. Comportamiento temporal
-
-1. La Deck abre la sesión y espera `ready` (timeout configurable, p. ej. 10 s).
-2. Con el deadman presionado, la Deck envía `cmd` a `rate_hz` (20 Hz).
-3. Al soltar el deadman (o con e-stop o el mando desconectado), la Deck envía ceros
-   durante `stop_burst_s` (0.5 s) y **después deja de enviar** (ADR-0002).
-4. **Anti-atraso (TCP):** en cada ciclo `bridge.py` lee *todas* las líneas disponibles
-   en stdin y aplica solo la de mayor `seq`; las demás cuentan en `dropped`. Así una
-   ráfaga que llega tarde tras una pérdida en el WiFi no se ejecuta como movimientos viejos.
-5. Cerrar la sesión (salir de la app, caída del WiFi, apagado de la Deck) ⇒ EOF en
-   stdin ⇒ `bridge.py` publica cero y termina.
+### 4.6 NUC → Deck: `state` (1 Hz)
+```json
+{"v":2,"t":"state","last_seq":42,"estop":false,"watchdog":false,"dropped":3,"gate_state":"ARMED","motion_enabled":true,"other_publishers":0}
+```
+`dropped` = comandos atrasados descartados (§6, punto 4). Sirve para diagnosticar el WiFi.
 
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
 |---|---|
-| ROS-01 | Watchdog: si no llega `cmd` en **≤ 300 ms** mientras la teleop está activa (el último `cmd` no fue cero), publicar velocidad cero. |
-| ROS-02 | Convivencia con Nav2: si la NUC ya tiene `twist_mux`, publicar en una entrada de teleop con prioridad mayor que Nav2. Si no, publicar directo en el topic de la base **y usar la teleop solo con Nav2 detenido** (mapeo/entrenamiento). Este proyecto no instala ni configura el mux. |
-| ROS-03 | `estop.active == true` ⇒ publicar cero e ignorar `cmd` hasta recibir `false`. |
-| ROS-04 | EOF en stdin o error de lectura ⇒ publicar cero (varias veces, p. ej. 0.3 s) y salir con código ≠ 0 si fue un error. |
+| ROS-01 | Watchdog: si no llega `cmd` en **≤ 300 ms** mientras el último `cmd` no fue cero, publicar velocidad cero. Debe ser menor que el `cmd_timeout_s` del gate (0.5 s) para que una caída del WiFi **detenga** el robot sin provocar FAULT. |
+| ROS-02 | Convivencia: no hay multiplexor. Al arrancar y cada segundo, contar los publicadores de `/cmd_vel_nav` distintos de sí mismo; si hay alguno (Nav2, `teleop_tlaloc`, `optix_bridge`), **no publicar** `cmd`, avisarlo en `ready`/`state` y seguir así hasta que no haya otros. |
+| ROS-03 | `estop.active == true` ⇒ publicar cero, llamar a `/tlaloc/disarm_motion` e ignorar `cmd` hasta un `arm`. Nunca publicar en `/tlaloc/estop` (es del firmware). |
+| ROS-04 | EOF en stdin o error de lectura ⇒ publicar cero (varias veces, p. ej. 0.3 s) y salir. No desarma el gate: al reconectar hace falta Start de todos modos (`arm` es explícito). |
 | ROS-05 | Descartar mensajes con `v` o `t` desconocidos, o JSON inválido, y registrarlos en stderr. |
-| ROS-06 | Saturar las velocidades a los límites físicos del AMR (lineal ≤ 1 m/s nominal) aunque la Deck ya los limite. |
-| ROS-07 | Solo dependencias que ya traiga ROS 2 (`rclpy`, `geometry_msgs`) y la biblioteca estándar de Python. Nada de `pip install` en la NUC. |
-| ROS-08 | Topic y tipo de mensaje configurables por argumentos (`--topic`, `--stamped` para `TwistStamped`), sin modificar el script. |
+| ROS-06 | Saturar `linear.x` y `linear.y` a ±0.35 m/s y `angular.z` a ±0.60 rad/s, y poner en cero los demás campos, aunque la Deck ya lo haga. Saturar, no rechazar: un valor fuera de rango que llegue al gate provoca FAULT. |
+| ROS-07 | Solo dependencias que ya traiga ROS 2 Jazzy (`rclpy`, `geometry_msgs`, `std_msgs`, `std_srvs`) y la biblioteca estándar de Python. Nada de `pip install` ni `source` del workspace del equipo. |
+| ROS-08 | Topic y servicios configurables por argumentos (`--topic`, `--arm-service`, `--disarm-service`, `--state-topic`) con los valores de §2 por defecto, sin modificar el script. |
+| ROS-09 | No crear nodos con nombres que ya use el equipo (nombre del nodo: `deck_teleop_bridge`). |
 
-## 6. Pendientes por acordar
-- [x] ~~Qué broker se usa y dónde corre.~~ Ya no aplica: se descarta MQTT y no hace falta broker (ADR-0004).
+## 6. Comportamiento temporal
+
+1. La Deck abre la sesión y espera `ready` (timeout configurable, p. ej. 10 s).
+2. Envía su estado de `estop`. Si quien opera pulsa Start, envía `arm` y espera `arm_result`.
+3. Con el deadman presionado y el gate `ARMED`, la Deck envía `cmd` a `rate_hz` (20 Hz).
+4. **Anti-atraso (TCP):** en cada ciclo `bridge.py` lee *todas* las líneas disponibles
+   en stdin y aplica solo la de mayor `seq`; las demás cuentan en `dropped`.
+5. Al soltar el deadman (o con el mando desconectado), la Deck envía ceros
+   durante `stop_burst_s` (0.5 s) y **después deja de enviar** (ADR-0002). El gate ve
+   un último comando en cero, así que su timeout solo detiene, no marca FAULT.
+6. Cerrar la sesión (salir de la app, caída del WiFi, apagado de la Deck) ⇒ EOF en
+   stdin ⇒ `bridge.py` publica cero y termina.
+
+## 7. Pendientes por acordar
+- [x] ~~Qué broker se usa y dónde corre.~~ Ya no aplica: la teleop no usa MQTT (ADR-0004). Mosquitto existe en la NUC, pero es el canal NUC ⇄ firmware.
 - [x] ~~Prefijo real de topics MQTT.~~ Ya no aplica.
-- [x] Formato: JSON por línea (se mantiene la recomendación de la v0.1).
+- [x] Formato: JSON por línea.
 - [x] Autenticación/cifrado: los da SSH con llave (§1.3).
-- [x] Límites físicos del AMR: 1 m/s nominal; límites de teleop en ADR-0003.
-- [ ] **Encender la NUC** y revisar (solo lectura): versión de ROS 2 (para `ssh.ros_distro`), `ROS_DOMAIN_ID`, si existe `twist_mux`, nombre real del topic de velocidad de la base y si usa `Twist` o `TwistStamped`. (El 2026-11-27 no respondió porque estaba apagada.)
-- [ ] En qué red van a coincidir la Deck y la NUC durante el uso (WiFi del Tec o router del robot `192.168.50.x`).
-- [ ] Generar la llave de la Deck y que el equipo autorice agregarla a `authorized_keys` de `ciberfisicos1`.
-- [ ] Acordar con el equipo cómo se detiene Nav2 durante el mapeo/entrenamiento (o confirmar que el mux ya existe).
+- [x] Límites físicos: los fija el gate del equipo (0.40 m/s, 0.70 rad/s); límites de teleop en ADR-0003.
+- [x] Versión de ROS 2 (`jazzy`), `ROS_DOMAIN_ID` (`37`), `twist_mux` (no existe), topic (`/cmd_vel_nav`) y tipo (`Twist`) — [relevamiento](nuc-relevamiento.md).
+- [x] Convivencia con Nav2: sin mux; se usa con `mapeo.launch.py` y Nav2 detenido, y `bridge.py` no publica si detecta otros publicadores (ROS-02).
+- [ ] **Confirmar con el equipo** que está bien entrar por `/cmd_vel_nav` y usar `/tlaloc/arm_motion` y `/tlaloc/disarm_motion` desde la teleop.
+- [ ] Red de uso: el WiFi del Tec ya funciona (Deck → `10.43.94.69`). Falta decidir si se usa ese, el router del robot o Tailscale, y medir la latencia de cada uno.
+- [ ] Generar la llave de la Deck y que el equipo autorice agregarla a `authorized_keys`.
 - [ ] Medir en la Fase 1 la latencia y los atrasos por TCP en el WiFi (RNF-01).
-- [ ] ¿La NUC envía telemetría a la Deck (batería, estado)? → ampliar `state` (RF-10).
+- [ ] ¿Telemetría en la Deck (batería, estado)? → ampliar `state` (RF-10), leyendo topics existentes sin publicar en ellos.
 - [ ] Renombrar el archivo a `interfaz-teleop.md` cuando se apruebe la v1.0.
 
 ## Historial
 | Versión | Fecha | Cambio |
 |---|---|---|
 | 0.1 | 2026-11-20 | Borrador inicial (MQTT) |
-| 0.2 | 2026-11-27 | Regla de no interferencia en la NUC (§1.3): se permiten cambios aislados en `~/deck_teleop/`, nunca sobre lo del equipo. Transporte cambia de MQTT a SSH stdin/stdout (ADR-0004). Esquema `v` = 2 con campo `t` y mensajes `ready`/`state`. Hosts de la NUC, comando de sesión, anti-atraso por TCP, ROS-02/04 reescritos, ROS-07/08 nuevos. Uso previsto: entrenamiento y mapeo. Pendientes de broker cerrados. |
+| 0.2 | 2026-11-27 | Transporte cambia de MQTT a SSH stdin/stdout (ADR-0004). Esquema `v` = 2 con campo `t` y mensajes `ready`/`state`. Hosts de la NUC, comando de sesión, anti-atraso por TCP, ROS-02/04 reescritos, ROS-07/08 nuevos. Regla de no interferencia (§1.3). Uso previsto: entrenamiento y mapeo. |
+| 0.3 | 2026-11-27 | Adaptado a la NUC real ([relevamiento](nuc-relevamiento.md)): Jazzy, `ROS_DOMAIN_ID` 37, publicar `Twist` en `/cmd_vel_nav` a través de `motion_safety_gate`; `linear.y` (mecanum); mensajes `arm`/`arm_result`; e-stop vía `/tlaloc/disarm_motion`; límites ≤ 0.35 m/s y 0.60 rad/s; ROS-01/02/03/04/06/07/08 ajustados y ROS-09 nuevo. Sin cambio de `v`: la v2 no se ha implementado. |

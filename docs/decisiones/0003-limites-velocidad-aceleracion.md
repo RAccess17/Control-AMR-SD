@@ -1,6 +1,6 @@
 # ADR-0003: Límites de velocidad y aceleración para la teleoperación
 
-- Estado: Propuesta (valores iniciales; se ajustan con mediciones en la Fase 3)
+- Estado: Propuesta (valores iniciales; se ajustan con mediciones en la Fase 3). **Revisada el 2026-11-27** por los límites del gate del equipo (ver al final).
 - Fecha: 2026-11-20
 
 ## Contexto
@@ -33,3 +33,23 @@ Reglas:
 ## Consecuencias
 - (+) Los valores conservadores permiten probar pronto sin riesgo.
 - (−) Pueden sentirse lentos; se suben solo con datos medidos y actualizando esta ADR.
+
+## Revisión 2026-11-27 (límites del `motion_safety_gate`)
+El relevamiento de la NUC ([nuc-relevamiento.md](../nuc-relevamiento.md)) mostró que todo comando
+pasa por el `motion_safety_gate` del equipo, que pone el robot en **FAULT** (requiere rearme)
+si recibe `|linear.x|` o `|linear.y|` > 0.40 m/s o `|angular.z|` > 0.70 rad/s.
+Además la base es **mecanum**, así que hay límite también para `linear.y`.
+
+Los valores de arriba (0.5 m/s, 1.0 rad/s) provocarían FAULT. **Sustituyen a la tabla anterior:**
+
+| Parámetro | Valor por defecto | Techo en el código | Justificación |
+|---|---|---|---|
+| `max_linear` (x e y) | **0.20 m/s** | **0.35 m/s** | Igual que `teleop_tlaloc`; el techo deja margen bajo los 0.40 del gate |
+| `max_angular` | **0.50 rad/s** | **0.60 rad/s** | Igual que `teleop_tlaloc`; margen bajo los 0.70 del gate |
+| `max_linear_accel` | 0.5 m/s² | — | Igual que el `velocity_smoother` de Nav2 del equipo |
+| `max_angular_accel` | 1.0 rad/s² | — | Igual que el `velocity_smoother` de Nav2 del equipo |
+
+- Hay **tres barreras**: la Deck (techo en el código), `bridge.py` (ROS-06, satura) y el gate del equipo.
+- El pendiente del **ancho de vía se cierra**: el techo angular lo fija el gate, no la cinemática.
+- Sigue pendiente medir la distancia de frenado en la Fase 3 (ahora desde 0.20 y 0.35 m/s).
+- Si el equipo cambia los límites del gate, esta ADR y el ICD se revisan antes de subir los techos.

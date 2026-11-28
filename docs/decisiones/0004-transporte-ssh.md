@@ -14,6 +14,10 @@
 - Ya hay acceso SSH a la NUC (`ciberfisicos1@10.43.94.69` en la red del Tec,
   `ciberfisicos1@192.168.50.122` en la red del robot). El ICD v0.1 suponía un
   broker MQTT en la NUC que nunca se confirmó.
+- **Actualización 2026-11-27 (relevamiento):** la NUC sí tiene Mosquitto, con usuario, ACL y TLS,
+  pero es el canal **NUC ⇄ firmware** (`tlaloc/cmd_vel`) que queda *después* del
+  `motion_safety_gate`. Publicar ahí desde la Deck se saltaría el gate del equipo y requeriría
+  tocar `passwd`/`acl`. Esto **refuerza** la decisión: la teleop entra por ROS 2 (`/cmd_vel_nav`).
 
 ## Opciones
 1. **MQTT** (ICD v0.1): broker en la NUC más un nodo puente. Hay que instalar o

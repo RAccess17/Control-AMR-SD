@@ -9,11 +9,12 @@ Tareas:
 - [x] Borradores de requisitos, ICD, arquitectura y ADRs.
 - [x] Esquema de control acordado (dos sticks, LB deadman, B e-stop).
 - [x] ~~Consultar el broker MQTT de la NUC~~ → se cambia a transporte **SSH** para no tocar la NUC ([ADR-0004](decisiones/0004-transporte-ssh.md), ICD v0.2).
-- [ ] Revisar la NUC encendida (solo lectura): ROS 2, `ROS_DOMAIN_ID`, `twist_mux`, topic y tipo de velocidad.
-- [ ] Definir la red común Deck–NUC y autorizar la llave SSH de la Deck.
-- [ ] Acordar con el equipo cómo se detiene Nav2 durante mapeo/entrenamiento.
+- [x] Revisar la NUC encendida (solo lectura) → [relevamiento](nuc-relevamiento.md), ICD v0.3.
+- [x] Convivencia con Nav2: sin mux; uso con `mapeo.launch.py` y Nav2 detenido (ROS-02).
+- [ ] Confirmar con el equipo el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate.
+- [ ] Elegir la red de uso y autorizar la llave SSH de la Deck.
 - [x] Límites del AMR: nominal 1 m/s; sin aceleración máxima especificada → valores propuestos en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md).
-- [ ] Ancho de vía del AMR (para `max_angular`).
+- [x] ~~Ancho de vía del AMR~~ → el techo angular lo fija el gate del equipo (ADR-0003 rev.).
 - [ ] Revisar el ICD con el equipo y subirlo a v1.0.
 
 **Criterio de salida:** ICD v1.0 aprobado por quien trabaja en la NUC.
@@ -29,16 +30,15 @@ Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él
 
 ## Fase 2 — Versión mínima segura (MVP)
 - [ ] `deck/`: capas input, mapping, safety, controller, protocol, transport, con pruebas pytest.
-- [ ] `nuc_bridge/`: `bridge.py` (stdin JSON → `/cmd_vel` con `rclpy`) con watchdog, e-stop, anti-atraso y EOF (ROS-01…08).
-- [ ] Convivencia con Nav2 según lo acordado (ROS-02): entrada de `twist_mux` si ya existe, o uso con Nav2 detenido.
+- [ ] `nuc_bridge/`: `bridge.py` (stdin JSON → `/cmd_vel_nav` con `rclpy`) con watchdog, e-stop/arme, anti-atraso, EOF y detección de otros publicadores (ROS-01…09).
 - [ ] Probar un mapeo completo teleoperado (uso previsto).
 
 **Criterio de salida:** todos los requisitos **M** verificados según la columna "Verificación".
 
 ## Fase 3 — Integración en banco y piso
-- [ ] AMR con ruedas en el aire: sentido de giro, deadman, e-stop, corte de WiFi.
+- [ ] AMR con ruedas en el aire: sentido de giro y lateral, deadman, e-stop (gate → `BLOCKED`), corte de WiFi (debe detener **sin** FAULT).
 - [ ] En el piso a velocidad reducida (`max_linear` ≤ 0.2 m/s).
-- [ ] Medir la distancia de frenado (deadman suelto y corte de WiFi) a 0.2 y 0.5 m/s (ADR-0003).
+- [ ] Medir la distancia de frenado (deadman suelto y corte de WiFi) a 0.20 y 0.35 m/s (ADR-0003).
 - [ ] Registrar los resultados en `docs/pruebas/`.
 
 **Criterio de salida:** checklist de pruebas de seguridad aprobado.
@@ -53,9 +53,11 @@ Telemetría en la Deck (RF-10), perfiles de velocidad, interfaz gráfica.
 | El protocolo cambia entre la Deck y `bridge.py` | Alto | ICD versionado, campo `v` en cada mensaje |
 | TCP entrega comandos tarde y en ráfaga tras pérdidas | Alto | Aplicar solo el último `seq`, watchdog 300 ms, `ServerAlive` (ADR-0004) |
 | Afectar el trabajo de los compañeros en la NUC | Alto | Nada instalado a nivel sistema; solo `~/deck_teleop/` y la llave SSH; inspección solo lectura |
+| Provocar FAULT en el gate del equipo | Medio | Techos bajo sus límites, saturar en `bridge.py`, watchdog de 300 ms < 500 ms del gate |
+| El equipo cambia topics, límites o el gate | Medio | Relevamiento fechado; revisar el ICD antes de cada uso (`ready` muestra topic y estado del gate) |
 | Steam Input remapea el mando | Medio | Mapa configurable + `--probe` |
 | WiFi del laboratorio con latencia/pérdidas | Alto | Watchdog en `bridge.py`, se detiene con EOF |
-| La teleop interfiere con Nav2 | Medio | Usar con Nav2 detenido o `twist_mux` existente + silencio en reposo (ADR-0002) |
+| La teleop interfiere con Nav2 | Medio | Usar con Nav2 detenido; `bridge.py` no publica si hay otros publicadores (ROS-02) |
 | La Deck y la NUC no coinciden en la misma red | Medio | Definir la red en la Fase 0; alias SSH por red |
 
 ## Forma de trabajo

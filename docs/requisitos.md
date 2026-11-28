@@ -10,27 +10,28 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 
 | ID | Requisito | Prio | Verificación |
 |---|---|---|---|
-| RF-01 | Mover el AMR (lineal X y angular Z) con los sticks de la Steam Deck. | M | Prueba en banco |
+| RF-01 | Mover el AMR (lineal X, lineal Y — base mecanum — y angular Z) con los sticks de la Steam Deck. | M | Prueba en banco |
 | RF-02 | Solo hay movimiento mientras se mantiene presionado un botón deadman. | M | `test_safety`, `test_controller` |
-| RF-03 | Un botón de paro de emergencia enclavado; se libera solo con un reset explícito. | M | `test_safety` |
-| RF-04 | Velocidades limitadas por configuración (`max_linear`, `max_angular`), nunca por encima del nominal (1 m/s). Valores en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md). | M | `test_mapping` |
+| RF-03 | Un botón de paro de emergencia enclavado que además desarma el gate del equipo (`/tlaloc/disarm_motion`); se libera solo con un reset explícito, que también arma el gate (`/tlaloc/arm_motion`). | M | `test_safety` + banco |
+| RF-04 | Velocidades limitadas por configuración (`max_linear` en x e y, `max_angular`), nunca por encima del techo (0.35 m/s, 0.60 rad/s) que deja margen bajo el gate del equipo. Valores en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md). | M | `test_mapping` |
 | RF-05 | Aceleración limitada (rampa) para evitar golpes mecánicos. | S | `test_controller` |
 | RF-06 | Zona muerta y curva expo configurables. | S | `test_mapping` |
 | RF-07 | Si se desconecta el mando, se envía velocidad cero. | M | `test_controller` |
 | RF-08 | Detectar la caída de la sesión SSH en ambos lados: la NUC se detiene (EOF) y la Deck lo muestra e intenta reconectar. | M | Prueba cortando el WiFi |
 | RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
-| RF-10 | Mostrar telemetría del robot en la Deck. | C | — |
-| RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel` y cumpla ROS-01…ROS-08 del [ICD](interfaz-mqtt.md). | M | Pruebas del script + banco |
+| RF-10 | Mostrar telemetría del robot en la Deck (al menos el estado del gate: `BLOCKED`/`ARMED`/`FAULT`). | S | Banco |
+| RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-mqtt.md). | M | Pruebas del script + banco |
 
 ## Esquema de control (acordado)
 
 | Entrada | Función |
 |---|---|
 | Stick izquierdo, eje Y | Velocidad lineal X (adelante / atrás) |
+| Stick izquierdo, eje X | Velocidad lineal Y (lateral; base mecanum) — agregado 2026-11-27 |
 | Stick derecho, eje X | Velocidad angular Z (girar) |
 | LB (mantener) | Deadman: sin él no hay movimiento |
-| B | Paro de emergencia (enclavado) |
-| Start (con LB y B sueltos) | Liberar el paro de emergencia |
+| B | Paro de emergencia (enclavado) + desarmar el gate |
+| Start (con LB y B sueltos) | Liberar el paro de emergencia + armar el gate |
 
 > Los índices reales de ejes/botones en SteamOS se confirman en la Fase 1 con `--probe`.
 

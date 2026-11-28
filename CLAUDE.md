@@ -5,7 +5,7 @@ pensada para **entrenamiento y mapeo** (el modo normal del AMR es el autónomo).
 Es un proyecto secundario: **tocar lo mínimo la NUC**, que usan los compañeros
 para el proyecto principal. La Deck abre una sesión **SSH** a la NUC y manda
 comandos JSON por stdin a un script `bridge.py` (en `~/deck_teleop/`) que los
-publica en `/cmd_vel` con `rclpy` (ADR-0004). El proyecto está en etapa temprana
+publica en `/cmd_vel_nav` con `rclpy`, pasando por el `motion_safety_gate` del equipo (ADR-0004). El proyecto está en etapa temprana
 y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 (primero planear y documentar, después programar).
 
@@ -13,24 +13,24 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 - **Fase 0 — Definición** (ver `docs/plan.md`). Todavía **no hay código**.
 - El usuario pidió explícitamente **planear antes de programar**: no escribir
   código de `deck/` ni `nuc_bridge/` hasta que el ICD llegue a v1.0 y el usuario lo apruebe.
-- ICD en **v0.2** (transporte SSH). MQTT descartado: no hay broker que configurar.
+- ICD en **v0.3** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
 
 ## Pendientes inmediatos
-1. Con la **NUC encendida**, revisar por SSH en modo solo lectura: versión de ROS 2,
-   `ROS_DOMAIN_ID`, si ya hay `twist_mux`, topic real de velocidad y `Twist` vs
-   `TwistStamped`. Adaptar el ICD a lo que exista (no al revés). El 2026-11-27 estaba apagada.
-2. Definir en qué red coinciden la Deck y la NUC durante el uso.
+1. **Confirmar con el equipo** que la teleop puede entrar por `/cmd_vel_nav` y usar
+   `/tlaloc/arm_motion` / `/tlaloc/disarm_motion` (ICD §2).
+2. Elegir la red de uso (WiFi del Tec ya verificado; router del robot o Tailscale) y medir latencia.
 3. Llave SSH de la Deck → que el equipo autorice agregarla a `authorized_keys`.
-4. Acordar con el equipo cómo se detiene Nav2 durante mapeo/entrenamiento.
-5. **Ancho de vía** del AMR → fijar `max_angular` (ADR-0003).
-6. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
+4. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
 
 ## Datos y decisiones ya tomados
-- AMR: velocidad nominal **1 m/s**; sin aceleración máxima especificada
-  ("segura para personas y para el AMR") → límites propuestos en ADR-0003
-  (teleop 0.5 m/s, pruebas 0.2 m/s, 0.5 m/s²).
-- Controles: stick izq. Y = lineal, stick der. X = angular, **LB** = deadman,
-  **B** = e-stop enclavado, **Start** = reset (con LB y B sueltos).
+- AMR **Tlaloc**, base **mecanum** (x, y, giro), nominal 1 m/s. NUC: Ubuntu 24.04, **ROS 2 Jazzy**,
+  **`ROS_DOMAIN_ID=37`**, sin `twist_mux`. Cadena: `/cmd_vel_nav` → `motion_safety_gate` →
+  `/tlaloc/cmd_vel_safe` → MQTT → firmware S32K344 (ver `docs/nuc-relevamiento.md`).
+- El gate arranca BLOQUEADO, se arma con `/tlaloc/arm_motion` y entra en **FAULT** con > 0.40 m/s,
+  > 0.70 rad/s o 0.5 s sin comando en movimiento. Límites de teleop (ADR-0003 rev.): 0.20 m/s y
+  0.50 rad/s por defecto, techo 0.35 m/s y 0.60 rad/s.
+- Controles: stick izq. Y = lineal X, stick izq. X = lateral Y, stick der. X = angular, **LB** = deadman,
+  **B** = e-stop enclavado + desarmar gate, **Start** = reset + armar gate (con LB y B sueltos).
 - Stack de la Deck: Python 3.11+, pygame-ce y el cliente `ssh` del sistema; sin ROS en la Deck (ADR-0001, transporte en ADR-0004).
 - NUC: `ciberfisicos1@10.43.94.69` (WiFi del Tec) o `ciberfisicos1@192.168.50.122` (router del robot);
   alias `nuc` / `nuc-tec` en `~/.ssh/config`. Acceso de desarrollo: laptop → Deck (Tailscale, `deck@steamdeck`) → NUC.
@@ -41,7 +41,8 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   borrando `~/deck_teleop/` (ver ICD §1.3).
 - Solo se publica mientras el deadman está presionado; ráfaga de ceros de 0.5 s y luego
   silencio para no bloquear Nav2 (ADR-0002). Sin `twist_mux` propio: si la NUC no lo tiene,
-  la teleop se usa con Nav2 detenido.
+  la teleop se usa con Nav2 detenido (`mapeo.launch.py`) y `bridge.py` no publica si ve otros
+  publicadores en `/cmd_vel_nav`. Nunca publicar en topics de otros nodos ni en el MQTT del equipo.
 - Monorepo previsto: `docs/`, `deck/`, `nuc_bridge/`, `tools/` (ver `docs/arquitectura.md`).
 
 ## Convenciones

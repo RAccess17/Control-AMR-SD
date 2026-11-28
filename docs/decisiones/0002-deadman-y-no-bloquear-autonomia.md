@@ -25,3 +25,12 @@ Si deja de publicar sin avisar, el robot depende solo del watchdog para deteners
   entrenamiento) y publica directo en el topic de velocidad de la base.
 - El deadman, la ráfaga de ceros y el silencio en reposo se mantienen sin cambios.
 - El watchdog (ROS-01) ahora vive en `bridge.py` y además se activa al cerrarse la sesión SSH.
+
+## Ajuste 2026-11-27 (integración con el `motion_safety_gate`)
+- Comandos a `/cmd_vel_nav`, el mismo punto que la teleop de teclado del equipo; todo pasa por su gate.
+- **E-stop (B):** además de la salida a cero, `bridge.py` llama a `/tlaloc/disarm_motion` (gate → `BLOCKED`).
+  Nunca se publica en `/tlaloc/estop`, que es del firmware.
+- **Reset (Start):** libera el e-stop de la Deck **y** llama a `/tlaloc/arm_motion`. La sesión nunca arma sola.
+- El silencio tras la ráfaga de ceros es compatible con el gate: si el último comando fue cero, su
+  timeout solo detiene (no FAULT). Nuestro watchdog (300 ms) actúa antes que el del gate (500 ms).
+- Sin multiplexor: `bridge.py` no publica si detecta otros publicadores en `/cmd_vel_nav` (ROS-02).

@@ -1,13 +1,18 @@
 # Changelog
 
 ## [No publicado]
+### Añadido
+- `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).
+- ADR-0004: transporte por SSH en lugar de MQTT.
+- Documentación de la Fase 0: plan, requisitos, ICD MQTT v0.1, arquitectura y ADR-0001/0002.
+- ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
+
 ### Cambiado
+- ICD v0.3: `bridge.py` publica `Twist` en `/cmd_vel_nav` (a través del gate del equipo), con `linear.y` (base mecanum), mensajes `arm`/`arm_result`, e-stop vía `/tlaloc/disarm_motion`, detección de otros publicadores y ROS-09.
+- ADR-0003 revisada: límites por debajo del gate (0.20 m/s y 0.50 rad/s por defecto; techo 0.35 m/s y 0.60 rad/s); se cierra el pendiente del ancho de vía.
+- ADR-0002 ajustada (B desarma y Start arma el gate); ADR-0004 anota que el Mosquitto existente es el canal NUC ⇄ firmware.
+- Esquema de control: stick izquierdo X = lateral.
 - ICD v0.2: el transporte pasa de MQTT a **SSH** (stdin/stdout de `bridge.py` en la NUC). Esquema `v` = 2 con campo `t` y mensajes `ready`/`state`; hosts de la NUC, comando de sesión y anti-atraso por TCP.
 - ADR-0001: la parte de transporte queda sustituida por ADR-0004. ADR-0002: sin `twist_mux` propio; si no existe, la teleop se usa con Nav2 detenido.
 - Uso previsto aclarado: entrenamiento y mapeo. Regla de no interferencia: se permiten cambios en la NUC solo si están aislados en `~/deck_teleop/` y no afectan en nada al equipo.
 - Requisitos, arquitectura, plan y README actualizados al transporte SSH.
-
-### Añadido
-- ADR-0004: transporte por SSH en lugar de MQTT.
-- Documentación de la Fase 0: plan, requisitos, ICD MQTT v0.1, arquitectura y ADR-0001/0002.
-- ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
