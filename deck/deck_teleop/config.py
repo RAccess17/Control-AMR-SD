@@ -35,6 +35,7 @@ class UiConfig:
     enabled: bool = True
     idle_blank_s: float = 120.0    # OLED: oscurecer tras este tiempo sin tocar el mando
     radar_range_m: float = 4.0     # alcance mostrado del LiDAR en la pantalla
+    walls: bool = True             # dibujar como paredes los tramos rectos del LiDAR
 
 
 @dataclass

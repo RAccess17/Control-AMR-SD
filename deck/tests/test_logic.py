@@ -235,3 +235,60 @@ def test_scan_points_y_pantalla():
     assert to_screen(0.0, 1.0, 500, 400, 100) == (400, 400)
     assert nearest(r) == 1.0 and nearest([0, 0]) is None
     assert scan_points(r, -180, 2, max_m=1.5) == [pts[1]]
+
+
+# ---------------------------------------------------------------- paredes
+def _cuarto(ancho_frente=2.5, atras=1.5, lado=1.5):
+    """r_cm de un cuarto rectangular visto desde dentro, como lo manda el puente."""
+    import math as m
+    r = []
+    for i in range(180):
+        a = m.radians(-180 + (i + 0.5) * 2)
+        c, s = m.cos(a), m.sin(a)
+        dx = (ancho_frente if c > 0 else atras) / abs(c) if abs(c) > 1e-6 else 1e9
+        dy = lado / abs(s) if abs(s) > 1e-6 else 1e9
+        r.append(int(min(dx, dy) * 100))
+    return r
+
+
+def test_paredes_de_un_cuarto():
+    from deck_teleop.telemetry import extract_walls, scan_points
+    walls = extract_walls(scan_points(_cuarto(), max_m=4.0), step_deg=2)
+    assert len(walls) == 4                            # una por muro (la fusión une los tramos)
+    # todas las paredes son horizontales o verticales y caen sobre los muros del cuarto
+    for (x1, y1), (x2, y2) in walls:
+        horiz = abs(y1 - y2) < 0.06
+        vert = abs(x1 - x2) < 0.06
+        assert horiz or vert
+        if vert:
+            assert abs(abs(x1) - (2.5 if x1 > 0 else 1.5)) < 0.06
+        else:
+            assert abs(abs(y1) - 1.5) < 0.06
+
+
+def test_puntos_sueltos_no_son_pared():
+    from deck_teleop.telemetry import extract_walls
+    pts = [(1.0, 0.0), (1.0, 0.8), (-0.5, 1.2), (2.0, -1.0), (0.3, -2.0)]
+    assert extract_walls(pts) == []
+
+
+def test_una_sola_instancia(tmp_path):
+    from deck_teleop.app import single_instance
+    p = str(tmp_path / "app.lock")
+    a = single_instance(p)
+    assert a is not None
+    assert single_instance(p) is None        # la segunda no entra
+    a.close()
+    b = single_instance(p)                    # liberado: vuelve a poderse
+    assert b is not None
+    b.close()
+
+
+def test_puntos_sobre_paredes_se_ocultan():
+    from deck_teleop.telemetry import extract_walls, points_off_walls, scan_points
+    pts = scan_points(_cuarto(), max_m=4.0)
+    walls = extract_walls(pts, step_deg=2)
+    sueltos = points_off_walls(pts, walls)
+    assert len(sueltos) <= 4                      # casi todos caen sobre las 4 paredes
+    caja = [(0.0, -0.9)]                           # un objeto suelto en medio del cuarto se conserva
+    assert points_off_walls(pts + caja, walls)[-1] == caja[0]

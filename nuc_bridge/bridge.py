@@ -30,7 +30,7 @@ EOF_ZERO_S = 0.30     # ROS-04
 STATE_PERIOD_S = 1.0
 ODOM_PERIOD_S = 0.1   # ROS-11: odom ≤ 10 Hz
 SCAN_PERIOD_S = 0.2   # ROS-11: scan ≤ 5 Hz
-SCAN_BINS = 180       # sectores de 2°
+SCAN_BINS = 360       # sectores de 1° (ICD v1.3; antes 180 de 2°)
 LASER_DEFAULT = (0.185, 0.0, math.pi / 2)   # TF base_link -> laser medida el 2026-11-27
 ZERO = (0.0, 0.0, 0.0)
 
@@ -352,7 +352,12 @@ def main(argv=None):
     from std_srvs.srv import Trigger
 
     rclpy.init()
-    node = rclpy.create_node("deck_teleop_bridge")   # ROS-09: nombre propio
+    try:
+        node = rclpy.create_node("deck_teleop_bridge")   # ROS-09: nombre propio
+    except Exception as e:      # p. ej. SIGTERM de otro puente (ROS-10) durante el arranque
+        log(f"no se pudo crear el nodo ({e.__class__.__name__}); salir")
+        rclpy.try_shutdown()
+        return
     pub = node.create_publisher(Twist, args.topic, 10)
     clients = {"arm": node.create_client(Trigger, args.arm_service),
                "disarm": node.create_client(Trigger, args.disarm_service)}

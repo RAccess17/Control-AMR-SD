@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.2** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría `scan`/`odom`; compatibles con 1.0) |
+| Versión del documento | **1.3** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -182,14 +182,14 @@ Velocidad **medida** del robot (EKF del equipo, `/odom`, en `base_link`):
 LiDAR (`/scan`) **reducido** y ya expresado en `base_link` (el puente aplica la TF `base_link → laser`,
 hoy 0.185 m adelante y +90° de giro), para que la Deck no tenga que saber cómo va montado:
 ```json
-{"v":2,"t":"scan","frame":"base_link","angle_min_deg":-180,"step_deg":2,"r_cm":[0,312,309,"…"],"max_m":12.0}
+{"v":2,"t":"scan","frame":"base_link","angle_min_deg":-180,"step_deg":1,"r_cm":[0,312,309,"…"],"max_m":12.0}
 ```
 | Campo | Notas |
 |---|---|
-| `r_cm` | 180 enteros: distancia (cm, desde el centro de `base_link`) del punto **más cercano** en cada sector de 2°; `0` = sin lectura |
+| `r_cm` | N enteros (**360** desde v1.3; 180 en v1.2): distancia (cm, desde el centro de `base_link`) del punto **más cercano** en cada sector de `step_deg`; `0` = sin lectura |
 | `angle_min_deg`, `step_deg` | Sector *i* cubre `[angle_min_deg + i·step_deg, +step_deg)`; 0° = adelante, +90° = izquierda |
 
-≈ 1 KB por mensaje (≈ 5 KB/s). Una Deck con v1.0/1.1 descarta estos tipos sin efecto (ROS-05 del lado Deck).
+≈ 2 KB por mensaje (≈ 10 KB/s) con 360 sectores. La Deck debe usar `step_deg` (no suponer 2°). Una Deck con v1.0/1.1 descarta estos tipos sin efecto (ROS-05 del lado Deck).
 
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
@@ -248,3 +248,4 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 1.0 | 2026-11-27 | **Aprobado.** El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate. Archivo renombrado a `interfaz-teleop.md`. Sin cambios en los mensajes respecto a la v0.4. |
 | 1.1 | 2026-11-27 | ROS-10: al arrancar, el puente cierra cualquier puente anterior de este proyecto (sesión colgada tras un corte de WiFi), para que no bloquee a la sesión nueva por ROS-02. Sin cambios en los mensajes. |
 | 1.2 | 2026-11-27 | Telemetría NUC → Deck: `odom` (velocidad medida, §4.7) y `scan` (LiDAR reducido a 180 sectores en `base_link`, §4.8); ROS-11. Compatible: no cambia `v` ni los mensajes existentes. |
+| 1.3 | 2026-11-27 | `scan` pasa de 180 sectores de 2° a **360 de 1°** (con 2° las paredes lejanas llegaban rotas). Compatible: el tamaño sale de `step_deg`. |

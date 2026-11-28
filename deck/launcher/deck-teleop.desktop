@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Teleop AMR
+Comment=Teleoperación de la base del AMR (Tlaloc) desde la Steam Deck
+Exec=/home/deck/deck-teleop/deck/launcher/lanzar.sh
+Icon=input-gaming
+Terminal=false
+Categories=Utility;

@@ -24,3 +24,4 @@ stop_burst_s = 0.5
 enabled = true
 idle_blank_s = 120.0        # OLED: pantalla en negro tras este tiempo sin tocar el mando
 radar_range_m = 4.0         # alcance mostrado del LiDAR (m)
+walls = true                # dibujar como paredes los tramos rectos del LiDAR

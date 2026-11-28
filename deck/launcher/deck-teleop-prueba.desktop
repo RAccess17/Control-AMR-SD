@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Teleop AMR (prueba, dominio 99)
+Comment=Igual que Teleop AMR pero aislado del equipo (ROS_DOMAIN_ID 99): no mueve el robot real
+Exec=/home/deck/deck-teleop/deck/launcher/lanzar.sh --domain 99
+Icon=input-gaming
+Terminal=false
+Categories=Utility;

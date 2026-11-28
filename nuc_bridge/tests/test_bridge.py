@@ -219,9 +219,9 @@ def test_reduce_scan_aplica_la_tf_del_lidar():
     # un solo punto a 1 m en el eje +x del LiDAR; LiDAR girado +90° y 0.185 m adelante
     r = reduce_scan(0.0, 0.01, [1.0], 0.15, 12.0, tf=(0.185, 0.0, _m.pi / 2))
     k = [i for i, v in enumerate(r) if v]
-    assert len(r) == 180 and len(k) == 1
+    assert len(r) == 360 and len(k) == 1
     # en base_link el punto queda en (0.185, 1.0): a la izquierda (~79.5°), a ~1.017 m
-    ang = -180 + k[0] * 2
+    ang = -180 + k[0] * 1
     assert 78 <= ang <= 80 and r[k[0]] == round(_m.hypot(0.185, 1.0) * 100)
 
 

@@ -2,6 +2,11 @@
 
 ## [No publicado]
 ### Añadido
+- Iconos en el escritorio de la Deck (`deck/launcher/`): «Teleop AMR» y «Teleop AMR (prueba, dominio 99)», con `lanzar.sh` (registro en `~/.local/state/deck-teleop/`) e `instalar.sh`.
+- Paredes en el radar: los tramos rectos del LiDAR se detectan con *split-and-merge* (corte en huecos > 35 cm o 3 sectores, división en esquinas > 6 cm, fusión de tramos colineales —también no vecinos, con huecos ≤ 60 cm—, tramos ≥ 5 puntos y ≥ 30 cm, ajuste por mínimos cuadrados) y se dibujan como líneas bajo los puntos (`ui.walls`). Ajustado con un escaneo real del laboratorio.
+- ICD v1.3: `scan` a 360 sectores de 1° (antes 180 de 2°).
+- Los puntos del LiDAR que forman parte de una pared detectada ya no se dibujan (la línea los representa); los que están a menos de 0.5 m se ven siempre en ámbar.
+- Aviso «PRUEBA: dominio N, sin robot» cuando la app no usa el dominio del equipo.
 - **Telemetría en la Deck (ICD v1.2, RF-10):** el puente envía `odom` (velocidad medida del EKF, ≤ 10 Hz) y `scan` (LiDAR reducido a 180 sectores en `base_link`, ≤ 5 Hz; ROS-11). La pantalla muestra un radar con el LiDAR (frente arriba, anillos de 1 m) y los vectores medido (azul) y ordenado (verde), con arco de giro; los puntos del LiDAR se dibujan encima. `--dry-run` simula telemetría.
 - `tools/medir_frenado.py`: distancia de frenado con la odometría del EKF (solo lectura).
 - **MVP de la base:** `nuc_bridge/bridge.py` (stdin JSON → `/cmd_vel_nav` vía el gate del equipo; ROS-01…09) y app `deck/` (`python -m deck_teleop`: GameController, deadman/e-stop/reset, rampa, ráfaga de paro, SSH, pantalla con cuidado del OLED), con 45 pruebas pytest.
@@ -11,6 +16,7 @@
 - `tools/gate_falso.py`, `tools/prueba_corte_sesion.py` y `docs/pruebas/2026-11-27-mvp-dominio99.md`: pruebas integradas sin robot en el dominio 99.
 
 ### Corregido
+- Dos copias de la app abiertas a la vez se tumbaban sus puentes entre sí sin fin (ROS-10). Ahora la app tiene candado de una sola instancia y la segunda avisa y no arranca; el puente sale en silencio si lo cierran mientras arranca.
 - ICD v1.1 / **ROS-10**: al arrancar, `bridge.py` cierra puentes anteriores de este proyecto (sesión colgada tras un corte de WiFi), que si no bloquearían a la sesión nueva por ROS-02.
 - `bridge.py` moría por `BrokenPipeError` al caerse la sesión SSH y no publicaba cero; ahora termina siempre en cero (EOF, tubería rota, SIGHUP/SIGTERM o excepción).
 - `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).

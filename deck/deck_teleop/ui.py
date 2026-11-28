@@ -16,6 +16,7 @@ GRIS_OSC = (70, 70, 70)
 VERDE = (60, 150, 80)
 AMBAR = (170, 130, 40)
 AZUL = (70, 110, 170)       # vector medido (distinto de los puntos grises del LiDAR)
+GRIS_PARED = (120, 120, 120)  # paredes detectadas (sus puntos ya no se dibujan)
 ROJO = (170, 60, 50)
 
 COLOR_ESTADO = {"OK": VERDE, "NO_DEADMAN": GRIS, "ESTOP": ROJO, "DISCONNECTED": AMBAR}
@@ -35,6 +36,7 @@ class Ui:
         self.f_small = pygame.font.Font(None, 28)
         self.t0 = time.monotonic()
         self.exit_rect = pygame.Rect(self.w - 150, 15, 130, 55)
+        self._walls = (None, [], [])      # (scan_rx, paredes, puntos fuera de paredes): por scan nuevo
 
     def wants_exit(self, ev):
         if ev.type == pygame.MOUSEBUTTONDOWN and self.exit_rect.collidepoint(ev.pos):
@@ -75,7 +77,11 @@ class Ui:
             enlace, c_enlace = "NUC: conectado", VERDE
         self._text(self.f_mid, enlace, c_enlace, 50, 120, ox, oy)
 
-        gate = link.gate_state or "sin datos (¿corre la base?)"
+        dom = self.cfg.ssh.ros_domain_id
+        if dom != 37:   # 37 = dominio del equipo; cualquier otro es una prueba aislada
+            self._text(self.f_mid, f"PRUEBA: dominio {dom}, sin robot", AMBAR, 600, 120, ox, oy)
+        gate = link.gate_state or ("sin datos (normal en prueba)" if dom != 37
+                                   else "sin datos (¿corre la base?)")
         if gate == "FAULT":
             self._text(self.f_mid, "Gate: FAULT  ->  pulsa Start para rearmar", ROJO, 50, 165, ox, oy)
         else:
@@ -112,7 +118,7 @@ class Ui:
 
     def _radar(self, link, output, ox, oy):
         """Vista superior: LiDAR (frente arriba), vector medido (gris) y ordenado (verde)."""
-        from .telemetry import nearest, scan_points, to_screen
+        from .telemetry import extract_walls, nearest, points_off_walls, scan_points, to_screen
         cx, cy, rad = 1010 + ox, 500 + oy, 210
         rng = self.cfg.ui.radar_range_m
         s = rad / rng
@@ -177,9 +183,25 @@ class Ui:
         self._text(self.f_small, "azul = medido   verde = ordenado   arco = giro", GRIS_OSC,
                    cx - rad, cy - rad - 30, 0, 0)
 
-        # puntos del LiDAR al final: siempre por encima de los vectores (prioridad del usuario)
+        # paredes (tramos rectos) debajo de los puntos
         if scan_ok:
-            for x, y in scan_points(link.scan, -180, link.scan_step_deg, rng):
+            pts = scan_points(link.scan, -180, link.scan_step_deg, rng)
+            sueltos = pts
+            if self.cfg.ui.walls:
+                if self._walls[0] != link.scan_rx:
+                    w = extract_walls(pts, step_deg=link.scan_step_deg)
+                    self._walls = (link.scan_rx, w, points_off_walls(pts, w))
+                _, paredes, sueltos = self._walls
+                for a, b in paredes:
+                    pygame.draw.line(self.screen, GRIS_PARED, to_screen(*a, cx, cy, s),
+                                     to_screen(*b, cx, cy, s), 5)
+
+        # puntos del LiDAR al final: siempre por encima de los vectores (prioridad del usuario)
+        # los puntos que forman parte de una pared no se dibujan (la pared ya los representa),
+        # salvo los cercanos (< 0.5 m), que siempre se ven en ámbar
+        if scan_ok:
+            cercanos = [p for p in pts if p[0] ** 2 + p[1] ** 2 < 0.5 ** 2 and p not in sueltos]
+            for x, y in sueltos + cercanos:
                 px, py = to_screen(x, y, cx, cy, s)
                 cerca = (x * x + y * y) < 0.5 ** 2
                 pygame.draw.circle(self.screen, AMBAR if cerca else GRIS, (px, py), 4 if cerca else 3)

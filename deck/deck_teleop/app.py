@@ -22,6 +22,23 @@ def log(msg):
     print(f"[deck-teleop] {msg}", file=sys.stderr, flush=True)
 
 
+def single_instance(path=None):
+    """Candado de una sola instancia: con dos apps abiertas, sus puentes se cerrarían uno a otro
+    (ROS-10) sin fin. Devuelve el archivo abierto (mantenerlo vivo) o None si ya hay otra."""
+    import fcntl
+    path = path or os.path.join(os.path.expanduser("~/.local/state/deck-teleop"), "app.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="deck_teleop", description="Teleop del AMR desde la Steam Deck")
     ap.add_argument("--config")
@@ -31,6 +48,16 @@ def main(argv=None):
     ap.add_argument("--max-time", type=float, default=0.0, help="salir tras N s (pruebas)")
     args = ap.parse_args(argv)
 
+    lock = single_instance()
+    if lock is None:
+        log("ya hay otra deck-teleop abierta: no se abre una segunda")
+        try:
+            import subprocess
+            subprocess.run(["kdialog", "--title", "deck-teleop", "--sorry",
+                            "La teleop ya está abierta. Ciérrala antes de abrir otra."], timeout=30)
+        except Exception:
+            pass
+        return 2
     cfg = load(args.config)
     if args.domain is not None:
         cfg.ssh.ros_domain_id = args.domain

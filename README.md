@@ -12,7 +12,14 @@ Teleoperación opcional del AMR del reto desde una Steam Deck, para entrenamient
 - [Decisiones (ADR)](docs/decisiones/)
 
 ## Uso rápido
-En la Deck (modo escritorio), con `~/deck-teleop-venv` (pygame-ce) y el código en `~/deck-teleop`:
+En la Deck (modo escritorio) hay dos iconos en el escritorio:
+- **Teleop AMR**: la teleop real (dominio 37 del equipo; con su base corriendo).
+- **Teleop AMR (prueba, dominio 99)**: aislada del equipo, no mueve el robot real.
+
+Se instalan con `deck/launcher/instalar.sh` (en la Deck). El registro queda en
+`~/.local/state/deck-teleop/app_AAAAMMDD.log`. Solo se puede abrir una a la vez.
+
+A mano, con `~/deck-teleop-venv` (pygame-ce) y el código en `~/deck-teleop`:
 ```bash
 cd ~/deck-teleop/deck && ~/deck-teleop-venv/bin/python -m deck_teleop --domain 99   # prueba aislada
 ```
