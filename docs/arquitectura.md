@@ -7,17 +7,19 @@ flowchart LR
     subgraph Deck[Steam Deck - SteamOS]
         T[deck-teleop]
     end
-    B[(Broker MQTT)]
     subgraph NUC[NUC - ROS 2]
-        BR[Puente MQTT→ROS 2] --> MUX[twist_mux] --> CTRL[Controlador base]
-        NAV[Nav2] --> MUX
+        BR[bridge.py en ~/deck_teleop] --> MUX[twist_mux si ya existe<br/>o /cmd_vel directo] --> CTRL[Controlador base]
+        NAV[Nav2 - detenido al mapear] -.-> MUX
     end
-    T -- cmd_vel / estop / status --> B --> BR
+    T -- "SSH: cmd / estop (stdin)" --> BR
+    BR -- "ready / state (stdout)" --> T
     CTRL --> AMR[AMR]
 ```
 
-La Deck **no** corre ROS 2: solo habla MQTT. Así la Deck no depende de la
-distribución de ROS, de DDS ni de que esté en la misma red DDS que la NUC.
+La Deck **no** corre ROS 2: abre una sesión SSH y manda líneas JSON al script
+`bridge.py`, que vive solo mientras dura la sesión ([ADR-0004](decisiones/0004-transporte-ssh.md)).
+Así la Deck no depende de la distribución de ROS ni de DDS, y en la NUC no se
+instala ningún servicio.
 
 ## Capas internas de `deck-teleop`
 
@@ -28,7 +30,7 @@ flowchart LR
         S[safety<br/>deadman / e-stop] --> M[mapping<br/>zona muerta, expo, escala]
         M --> R[SlewRateLimiter<br/>límite de aceleración]
     end
-    CORE -->|OutgoingMessage| P[protocol<br/>JSON v1] --> TX[transport<br/>MQTT / consola]
+    CORE -->|OutgoingMessage| P[protocol<br/>JSON v2] --> TX[transport<br/>SSH / consola]
 ```
 
 | Módulo | Responsabilidad | Depende de hardware/red |
@@ -39,8 +41,8 @@ flowchart LR
 | `mapping` | Ejes → velocidades | No |
 | `safety` | Deadman, e-stop con enclavamiento, desconexión | No |
 | `controller` | Orquestar un *tick*: estado → mensajes | No |
-| `protocol` | Topics y serialización | No |
-| `transport` | Publicar (MQTT o consola) | Sí (red) |
+| `protocol` | Mensajes JSON por línea y serialización | No |
+| `transport` | Sesión SSH (subproceso `ssh`), espera de `ready`, reconexión; o consola | Sí (red) |
 | `app` | CLI, lazo a frecuencia fija, cableado | — |
 
 **Regla:** todo lo que es lógica de decisión vive en módulos sin E/S, para
@@ -73,7 +75,8 @@ contrato y conviene versionarlos juntos:
 Control Steam Deck/
 ├── docs/                 requisitos, ICD, arquitectura, ADRs, plan
 ├── deck/                 app de la Steam Deck (Python, pyproject, tests/)
-├── nuc_bridge/           paquete ROS 2 (ament_python): MQTT → /cmd_vel + watchdog
+├── nuc_bridge/           bridge.py (un solo script, rclpy): stdin JSON → /cmd_vel + watchdog
+│                         se copia a ~/deck_teleop/ en la NUC; no es paquete del workspace
 ├── tools/                scripts de apoyo (broker de prueba, grabación de mensajes)
 └── CHANGELOG.md
 ```

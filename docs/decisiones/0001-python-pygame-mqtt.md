@@ -1,6 +1,6 @@
 # ADR-0001: Python + pygame-ce + paho-mqtt, sin ROS 2 en la Deck
 
-- Estado: Aceptada
+- Estado: Aceptada; **transporte sustituido por [ADR-0004](0004-transporte-ssh.md)** (2026-11-27). Lo de Python + pygame-ce sigue vigente.
 - Fecha: 2026-11-20
 
 ## Contexto

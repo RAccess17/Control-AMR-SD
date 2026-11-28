@@ -1,7 +1,8 @@
 # Requisitos — Teleoperación del AMR con Steam Deck
 
-> Alcance: módulo **opcional** del reto. No debe interferir con la operación
-> autónoma ni ser requisito para que el AMR funcione.
+> Alcance: módulo **opcional** del reto, para **entrenamiento y mapeo**. No debe
+> interferir con la operación autónoma ni ser requisito para que el AMR funcione,
+> y debe dejar la configuración de la NUC prácticamente intacta.
 
 Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 
@@ -16,10 +17,10 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RF-05 | Aceleración limitada (rampa) para evitar golpes mecánicos. | S | `test_controller` |
 | RF-06 | Zona muerta y curva expo configurables. | S | `test_mapping` |
 | RF-07 | Si se desconecta el mando, se envía velocidad cero. | M | `test_controller` |
-| RF-08 | Publicar presencia (`online`/`offline` con LWT). | S | Prueba con broker |
-| RF-09 | Modo `--dry-run` sin broker y modo `--probe` para mapear el mando. | S | Manual |
+| RF-08 | Detectar la caída de la sesión SSH en ambos lados: la NUC se detiene (EOF) y la Deck lo muestra e intenta reconectar. | M | Prueba cortando el WiFi |
+| RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
 | RF-10 | Mostrar telemetría del robot en la Deck. | C | — |
-| RF-11 | Nodo puente en la NUC (ROS 2) que traduzca los mensajes MQTT a `/cmd_vel` y cumpla ROS-01…ROS-06 del [ICD](interfaz-mqtt.md). | M | Pruebas del nodo + banco |
+| RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel` y cumpla ROS-01…ROS-08 del [ICD](interfaz-mqtt.md). | M | Pruebas del script + banco |
 
 ## Esquema de control (acordado)
 
@@ -43,6 +44,7 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RNF-04 | La lógica de control se prueba sin hardware (pytest). | M |
 | RNF-05 | Contrato MQTT versionado en [interfaz-mqtt.md](interfaz-mqtt.md). | M |
 | RNF-06 | Desarrollable también en Windows con un mando de Xbox. | S |
+| RNF-07 | Cero interferencia con el trabajo del equipo en la NUC: cambios solo dentro de `~/deck_teleop/` (y la llave SSH), reversibles borrando esa carpeta; nada sobre sus archivos, servicios, entorno ni paquetes ([ICD §1.3](interfaz-mqtt.md), [ADR-0004](decisiones/0004-transporte-ssh.md)). | M |
 
 ## Fuera de alcance (por ahora)
 - Video del robot en la Deck.
