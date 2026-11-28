@@ -192,3 +192,19 @@ def test_eof_publica_cero():
     c.process_lines([cmd(0, 0.2)], 0.0)
     assert publishes(c.on_eof()) == [ZERO]
     assert not c.moving
+
+
+# ---------------------------------------------------------------- ROS-10
+def test_find_stale_bridges_solo_puentes_del_proyecto():
+    from bridge import find_stale_bridges
+    procs = [
+        (10, 1000, ["python3", "-u", "/home/c/deck_teleop/bridge.py"]),          # puente viejo
+        (11, 1000, ["/usr/bin/python3", "-u", "/home/c/deck_teleop/bridge.py"]),  # otro viejo
+        (20, 1000, ["python3", "-u", "/home/c/deck_teleop/bridge.py"]),          # yo
+        (21, 1000, ["bash", "-c", "exec python3 -u ~/deck_teleop/bridge.py"]),   # shell de la sesión
+        (30, 1000, ["python3", "/opt/ros/jazzy/lib/x/cmd_vel_bridge"]),          # del equipo
+        (31, 1000, ["python3", "/home/c/tlaloc_ws/src/bridge.py"]),              # otro bridge.py
+        (40, 0, ["python3", "-u", "/root/deck_teleop/bridge.py"]),               # otro usuario
+        (50, 1000, []),
+    ]
+    assert find_stale_bridges(procs, self_pid=20, uid=1000, ancestors={21}) == [10, 11]

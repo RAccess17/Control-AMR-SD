@@ -15,6 +15,7 @@ Dependencias: solo Python estándar + rclpy, geometry_msgs, std_msgs, std_srvs (
 import argparse
 import json
 import math
+import os
 import queue
 import signal
 import sys
@@ -209,6 +210,79 @@ class BridgeCore:
         return [("publish", ZERO)]
 
 
+# ============================================================ ROS-10: una sola sesión
+MARKER = "deck_teleop/bridge.py"
+
+
+def find_stale_bridges(procs, self_pid, uid, ancestors=()):
+    """PIDs de otros puentes de este proyecto del mismo usuario.
+
+    `procs`: iterable de (pid, uid, argv). Solo cuenta procesos Python cuyo argumento es
+    exactamente este script (…/deck_teleop/bridge.py); nunca el propio ni sus ancestros
+    (el shell de la sesión actual también menciona la ruta)."""
+    out = []
+    for pid, puid, argv in procs:
+        if pid == self_pid or pid in ancestors or puid != uid or not argv:
+            continue
+        if not os.path.basename(argv[0]).startswith("python"):
+            continue
+        if any(a.endswith(MARKER) for a in argv[1:]):
+            out.append(pid)
+    return out
+
+
+def _read_procs():
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            uid = os.stat(f"/proc/{d}").st_uid
+        except OSError:
+            continue
+        yield int(d), uid, argv
+
+
+def _ancestors(pid):
+    out = set()
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        out.add(pid)
+    return out
+
+
+def close_stale_bridges(timeout_s=2.0):
+    """ROS-10: SIGTERM a los puentes viejos (publican cero y salen); SIGKILL si no salen."""
+    import signal as _signal
+    me = os.getpid()
+    stale = find_stale_bridges(_read_procs(), me, os.getuid(), _ancestors(me))
+    if not stale:
+        return []
+    log(f"ROS-10: cerrando puentes anteriores {stale}")
+    for pid in stale:
+        try:
+            os.kill(pid, _signal.SIGTERM)
+        except OSError:
+            pass
+    t_end = time.monotonic() + timeout_s
+    vivos = list(stale)
+    while vivos and time.monotonic() < t_end:
+        time.sleep(0.1)
+        vivos = [p for p in vivos if os.path.exists(f"/proc/{p}")]
+    for pid in vivos:
+        log(f"ROS-10: {pid} no salió, SIGKILL")
+        try:
+            os.kill(pid, _signal.SIGKILL)
+        except OSError:
+            pass
+    return stale
+
+
 # ============================================================ ROS 2
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -220,7 +294,8 @@ def main(argv=None):
     ap.add_argument("--rate-hz", type=float, default=50.0)
     args = ap.parse_args(argv)
 
-    import os
+    close_stale_bridges()      # ROS-10, antes de crear el publicador
+
     import rclpy
     from geometry_msgs.msg import Twist
     from std_msgs.msg import Bool, String

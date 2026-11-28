@@ -15,7 +15,7 @@ Tareas:
 - [x] Red de uso: WiFi del Tec. Llave SSH de la Deck generada y autorizada (ICD v0.4).
 - [x] Límites del AMR: nominal 1 m/s; sin aceleración máxima especificada → valores propuestos en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md).
 - [x] ~~Ancho de vía del AMR~~ → el techo angular lo fija el gate del equipo (ADR-0003 rev.).
-- [x] ICD revisado con el equipo y subido a **v1.0**.
+- [x] ICD revisado con el equipo y subido a **v1.0** (v1.1: ROS-10, compatible).
 
 **Criterio de salida:** ICD v1.0 aprobado por quien trabaja en la NUC.
 
@@ -42,6 +42,8 @@ Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él
 **Criterio de salida:** todos los requisitos **M** verificados según la columna "Verificación".
 
 ## Fase 3 — Integración en banco y piso
+[Checklist del día de prueba](pruebas/fase3-checklist.md).
+
 - [ ] AMR con ruedas en el aire: sentido de giro y lateral, deadman, e-stop (gate → `BLOCKED`), corte de WiFi (debe detener **sin** FAULT).
 - [ ] En el piso a velocidad reducida (`max_linear` ≤ 0.2 m/s).
 - [ ] Medir la distancia de frenado (deadman suelto y corte de WiFi) a 0.20 y 0.35 m/s (ADR-0003).

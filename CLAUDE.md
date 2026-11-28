@@ -17,7 +17,7 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   Probar SIEMPRE primero con `--domain 99` + `tools/gate_falso.py`; el dominio 37 solo con el equipo de acuerdo.
 - El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
   con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
-- ICD en **v1.0** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
+- ICD en **v1.1** (transporte SSH, adaptado a la NUC real; 1.1 = ROS-10, una sola sesión). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
 - Red de uso: **WiFi del Tec** (`nuc-tec`). La Deck tiene su llave `~/.ssh/id_ed25519_nuc` (ya en `authorized_keys`)
   y alias `nuc-tec` / `nuc`. **Tailscale descartado** para la Deck → NUC (la NUC está en otra tailnet);
   Tailscale solo se usa para llegar de la laptop a la Deck.

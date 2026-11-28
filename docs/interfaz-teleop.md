@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.0** (APROBADO — confirmado por el equipo de la NUC el 2026-11-27) |
+| Versión del documento | **1.1** (APROBADO; 1.1 agrega ROS-10, compatible con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -181,6 +181,7 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 | ROS-07 | Solo dependencias que ya traiga ROS 2 Jazzy (`rclpy`, `geometry_msgs`, `std_msgs`, `std_srvs`) y la biblioteca estándar de Python. Nada de `pip install` ni `source` del workspace del equipo. |
 | ROS-08 | Topic y servicios configurables por argumentos (`--topic`, `--arm-service`, `--disarm-service`, `--state-topic`) con los valores de §2 por defecto, sin modificar el script. |
 | ROS-09 | No crear nodos con nombres que ya use el equipo (nombre del nodo: `deck_teleop_bridge`). |
+| ROS-10 | **Una sola sesión a la vez.** Al arrancar, `bridge.py` busca otros procesos `bridge.py` de este proyecto del mismo usuario (p. ej. uno que quedó colgado tras un corte de WiFi), les manda SIGTERM (publican cero y salen, ROS-04) y, si en 2 s siguen vivos, SIGKILL. Solo toca procesos cuyo comando incluye `deck_teleop/bridge.py`; **nunca** procesos del equipo. Lo reporta en stderr. |
 
 ## 6. Comportamiento temporal
 
@@ -221,3 +222,4 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 0.3 | 2026-11-27 | Adaptado a la NUC real ([relevamiento](nuc-relevamiento.md)): Jazzy, `ROS_DOMAIN_ID` 37, publicar `Twist` en `/cmd_vel_nav` a través de `motion_safety_gate`; `linear.y` (mecanum); mensajes `arm`/`arm_result`; e-stop vía `/tlaloc/disarm_motion`; límites ≤ 0.35 m/s y 0.60 rad/s; ROS-01/02/03/04/06/07/08 ajustados y ROS-09 nuevo. Sin cambio de `v`: la v2 no se ha implementado. |
 | 0.4 | 2026-11-27 | Red de uso: WiFi del Tec (`nuc-tec`). Llave dedicada de la Deck (`id_ed25519_nuc`) agregada a `authorized_keys`, con respaldo. Alias SSH de la Deck. Tailscale descartado para la teleop (otra tailnet). Medición preliminar de latencia. |
 | 1.0 | 2026-11-27 | **Aprobado.** El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate. Archivo renombrado a `interfaz-teleop.md`. Sin cambios en los mensajes respecto a la v0.4. |
+| 1.1 | 2026-11-27 | ROS-10: al arrancar, el puente cierra cualquier puente anterior de este proyecto (sesión colgada tras un corte de WiFi), para que no bloquee a la sesión nueva por ROS-02. Sin cambios en los mensajes. |
