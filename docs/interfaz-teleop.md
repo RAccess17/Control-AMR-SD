@@ -2,11 +2,11 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | 0.4 (BORRADOR — red y llave definidas; pendiente revisar con el equipo) |
+| Versión del documento | **1.0** (APROBADO — confirmado por el equipo de la NUC el 2026-11-27) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
-| Transporte | SSH (stdin/stdout), ver [ADR-0004](decisiones/0004-transporte-ssh.md). El archivo conserva el nombre `interfaz-mqtt.md` para no romper enlaces. |
+| Transporte | SSH (stdin/stdout), ver [ADR-0004](decisiones/0004-transporte-ssh.md). Hasta la v0.4 el archivo se llamaba `interfaz-mqtt.md`. |
 | Lado ROS 2 existente | [Relevamiento de la NUC](nuc-relevamiento.md) (2026-11-27) |
 
 > Este documento es el **contrato** entre ambos lados. Cualquier cambio en el
@@ -195,7 +195,7 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 6. Cerrar la sesión (salir de la app, caída del WiFi, apagado de la Deck) ⇒ EOF en
    stdin ⇒ `bridge.py` publica cero y termina.
 
-## 7. Pendientes por acordar
+## 7. Acuerdos y pendientes
 - [x] ~~Qué broker se usa y dónde corre.~~ Ya no aplica: la teleop no usa MQTT (ADR-0004). Mosquitto existe en la NUC, pero es el canal NUC ⇄ firmware.
 - [x] ~~Prefijo real de topics MQTT.~~ Ya no aplica.
 - [x] Formato: JSON por línea.
@@ -203,13 +203,15 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 - [x] Límites físicos: los fija el gate del equipo (0.40 m/s, 0.70 rad/s); límites de teleop en ADR-0003.
 - [x] Versión de ROS 2 (`jazzy`), `ROS_DOMAIN_ID` (`37`), `twist_mux` (no existe), topic (`/cmd_vel_nav`) y tipo (`Twist`) — [relevamiento](nuc-relevamiento.md).
 - [x] Convivencia con Nav2: sin mux; se usa con `mapeo.launch.py` y Nav2 detenido, y `bridge.py` no publica si detecta otros publicadores (ROS-02).
-- [ ] **Confirmar con el equipo** que está bien entrar por `/cmd_vel_nav` y usar `/tlaloc/arm_motion` y `/tlaloc/disarm_motion` desde la teleop.
+- [x] El equipo **confirmó** (2026-11-27) que la teleop entra por `/cmd_vel_nav` y usa `/tlaloc/arm_motion` y `/tlaloc/disarm_motion`.
 - [x] Red de uso: **WiFi del Tec** (`nuc-tec`).
 - [x] ~~Tailscale como respaldo~~ → **descartado** (la NUC está en otra tailnet). Solo red Tec.
 - [x] Llave de la Deck generada y agregada a `authorized_keys` (§1.3).
+Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin cambiar el contrato):
+
 - [ ] Latencia (RNF-01): medición preliminar por la red Tec en [pruebas/2026-11-27-latencia-ssh.md](pruebas/2026-11-27-latencia-ssh.md) (p50 7 ms, p99 106 ms, 1 pico > 300 ms en 60 s). Falta repetirla con el robot en movimiento.
 - [ ] ¿Telemetría en la Deck (batería, estado)? → ampliar `state` (RF-10), leyendo topics existentes sin publicar en ellos.
-- [ ] Renombrar el archivo a `interfaz-teleop.md` cuando se apruebe la v1.0.
+- [x] Archivo renombrado a `interfaz-teleop.md` (v1.0).
 
 ## Historial
 | Versión | Fecha | Cambio |
@@ -218,3 +220,4 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 | 0.2 | 2026-11-27 | Transporte cambia de MQTT a SSH stdin/stdout (ADR-0004). Esquema `v` = 2 con campo `t` y mensajes `ready`/`state`. Hosts de la NUC, comando de sesión, anti-atraso por TCP, ROS-02/04 reescritos, ROS-07/08 nuevos. Regla de no interferencia (§1.3). Uso previsto: entrenamiento y mapeo. |
 | 0.3 | 2026-11-27 | Adaptado a la NUC real ([relevamiento](nuc-relevamiento.md)): Jazzy, `ROS_DOMAIN_ID` 37, publicar `Twist` en `/cmd_vel_nav` a través de `motion_safety_gate`; `linear.y` (mecanum); mensajes `arm`/`arm_result`; e-stop vía `/tlaloc/disarm_motion`; límites ≤ 0.35 m/s y 0.60 rad/s; ROS-01/02/03/04/06/07/08 ajustados y ROS-09 nuevo. Sin cambio de `v`: la v2 no se ha implementado. |
 | 0.4 | 2026-11-27 | Red de uso: WiFi del Tec (`nuc-tec`). Llave dedicada de la Deck (`id_ed25519_nuc`) agregada a `authorized_keys`, con respaldo. Alias SSH de la Deck. Tailscale descartado para la teleop (otra tailnet). Medición preliminar de latencia. |
+| 1.0 | 2026-11-27 | **Aprobado.** El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate. Archivo renombrado a `interfaz-teleop.md`. Sin cambios en los mensajes respecto a la v0.4. |

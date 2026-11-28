@@ -31,7 +31,7 @@
 Opción 2:
 - La Deck ejecuta `ssh` (cliente del sistema, sin dependencias nuevas) y lanza
   `bridge.py` en `~/deck_teleop/` de `ciberfisicos1`.
-- El protocolo son líneas JSON por stdin/stdout ([ICD v0.2](../interfaz-mqtt.md)).
+- El protocolo son líneas JSON por stdin/stdout ([ICD](../interfaz-teleop.md)).
 - El watchdog, el e-stop y la saturación de velocidades viven en `bridge.py`.
 - La autenticación es con llave SSH. Lo que se agrega en la NUC vive en
   `~/deck_teleop/` (más una línea en `~/.ssh/authorized_keys`) y se quita borrándolo.

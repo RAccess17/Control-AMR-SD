@@ -2,8 +2,8 @@
 
 Cada fase tiene un **criterio de salida**. No se pasa a la siguiente sin cumplirlo.
 
-## Fase 0 — Definición  ← *estamos aquí*
-**Entregables:** [requisitos](requisitos.md), [ICD MQTT](interfaz-mqtt.md), [arquitectura](arquitectura.md), ADRs, este plan.
+## Fase 0 — Definición  ✔ (cerrada el 2026-11-27)
+**Entregables:** [requisitos](requisitos.md), [ICD](interfaz-teleop.md), [arquitectura](arquitectura.md), ADRs, este plan.
 
 Tareas:
 - [x] Borradores de requisitos, ICD, arquitectura y ADRs.
@@ -11,15 +11,15 @@ Tareas:
 - [x] ~~Consultar el broker MQTT de la NUC~~ → se cambia a transporte **SSH** para no tocar la NUC ([ADR-0004](decisiones/0004-transporte-ssh.md), ICD v0.2).
 - [x] Revisar la NUC encendida (solo lectura) → [relevamiento](nuc-relevamiento.md), ICD v0.3.
 - [x] Convivencia con Nav2: sin mux; uso con `mapeo.launch.py` y Nav2 detenido (ROS-02).
-- [ ] Confirmar con el equipo el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate.
+- [x] El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate.
 - [x] Red de uso: WiFi del Tec. Llave SSH de la Deck generada y autorizada (ICD v0.4).
 - [x] Límites del AMR: nominal 1 m/s; sin aceleración máxima especificada → valores propuestos en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md).
 - [x] ~~Ancho de vía del AMR~~ → el techo angular lo fija el gate del equipo (ADR-0003 rev.).
-- [ ] Revisar el ICD con el equipo y subirlo a v1.0.
+- [x] ICD revisado con el equipo y subido a **v1.0**.
 
 **Criterio de salida:** ICD v1.0 aprobado por quien trabaja en la NUC.
 
-## Fase 1 — Prueba de concepto (riesgos técnicos)
+## Fase 1 — Prueba de concepto (riesgos técnicos)  ← *estamos aquí* (casi cerrada)
 Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él.
 - [x] Leer el mando de la Deck con pygame-ce en modo escritorio: controles documentados con la API GameController ([prueba](pruebas/2026-11-27-mando-deck.md)).
 - [x] La lectura funciona con Steam Input activo y con Steam cerrado (SDL abre el mando físico por HIDAPI).

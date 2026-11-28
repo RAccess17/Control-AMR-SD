@@ -21,5 +21,5 @@ Opción 2:
 ## Consecuencias
 - (+) Sin dependencia de DDS, de la distro de ROS ni de multicast en el WiFi.
 - (+) Reutiliza el canal MQTT que ya existe en la NUC.
-- (−) Hace falta un puente MQTT→ROS 2 en la NUC con un contrato acordado ([ICD](../interfaz-mqtt.md)).
+- (−) Hace falta un puente MQTT→ROS 2 en la NUC con un contrato acordado ([ICD](../interfaz-teleop.md)).
 - (−) Los índices de ejes/botones dependen del SO y de Steam Input → se configuran en el TOML y se descubren con `--probe`.

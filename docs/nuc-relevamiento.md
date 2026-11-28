@@ -6,7 +6,7 @@
   modificó ni reinició nada del equipo. Ningún nodo de ROS estaba corriendo en ese momento.
 
 > Este documento describe lo que **ya existe** y es del equipo. Si algo de aquí cambia,
-> hay que revisar el [ICD](interfaz-mqtt.md) antes de usar la teleop.
+> hay que revisar el [ICD](interfaz-teleop.md) antes de usar la teleop.
 
 ## Sistema
 | Dato | Valor |

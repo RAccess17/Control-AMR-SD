@@ -14,6 +14,8 @@
 - ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
 
 ### Cambiado
+- **ICD v1.0 aprobado** por el equipo de la NUC; archivo renombrado de `interfaz-mqtt.md` a `docs/interfaz-teleop.md`. Fase 0 cerrada.
+- ADR-0005 en pausa (prioridad: control de la base); variante C (solo IMU) elegida para el experimento de posición física.
 - ICD v0.4: red de uso WiFi del Tec; llave dedicada de la Deck autorizada en la NUC; Tailscale descartado (otra tailnet); solo red Tec.
 - ICD v0.3: `bridge.py` publica `Twist` en `/cmd_vel_nav` (a través del gate del equipo), con `linear.y` (base mecanum), mensajes `arm`/`arm_result`, e-stop vía `/tlaloc/disarm_motion`, detección de otros publicadores y ROS-09.
 - ADR-0003 revisada: límites por debajo del gate (0.20 m/s y 0.50 rad/s por defecto; techo 0.35 m/s y 0.60 rad/s); se cierra el pendiente del ancho de vía.

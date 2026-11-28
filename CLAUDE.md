@@ -10,24 +10,21 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 (primero planear y documentar, después programar).
 
 ## Estado actual
-- **Fase 0 — Definición** (ver `docs/plan.md`). Todavía **no hay código**.
-- El usuario pidió explícitamente **planear antes de programar**: no escribir
-  código de `deck/` ni `nuc_bridge/` hasta que el ICD llegue a v1.0 y el usuario lo apruebe.
-- ICD en **v0.4** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
+- **Fase 0 cerrada** (2026-11-27): ICD **v1.0** aprobado por el equipo (`docs/interfaz-teleop.md`). Fase 1 casi cerrada.
+- El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
+  con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
+- ICD en **v1.0** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
 - Red de uso: **WiFi del Tec** (`nuc-tec`). La Deck tiene su llave `~/.ssh/id_ed25519_nuc` (ya en `authorized_keys`)
   y alias `nuc-tec` / `nuc`. **Tailscale descartado** para la Deck → NUC (la NUC está en otra tailnet);
   Tailscale solo se usa para llegar de la laptop a la Deck.
 - Latencia preliminar (`docs/pruebas/2026-11-27-latencia-ssh.md`): p50 7 ms, p99 106 ms, picos aislados hasta ~400 ms.
 
 ## Pendientes inmediatos
-1. **Confirmar con el equipo** que la teleop puede entrar por `/cmd_vel_nav` y usar
-   `/tlaloc/arm_motion` / `/tlaloc/disarm_motion` (ICD §2).
+1. **Prioridad actual: control de la base (AMR)** → Fase 2 (MVP): `nuc_bridge/bridge.py` y app de la Deck
+   según el ICD v1.0. El brazo (ADR-0005, propuesta) queda en pausa; para su parte experimental se
+   eligió la variante C (solo IMU).
 2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
-3. Fase 1 (adelantada a pedido del usuario): mando documentado (`docs/pruebas/2026-11-27-mando-deck.md`).
-   Signo del volante resuelto (acelerómetro). Falta decidir si la inclinación/giroscopio entra al esquema (ADR nueva).
-4. ADR-0005 (modo brazo / teaching, **propuesta**): revisarla con el usuario y con quien hace
-   `tlaloc_cobot`. El brazo es de 4 GDL, punto a punto a 5 °/s, sin servicio "ir a punto" todavía.
-5. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
+3. Fase 1 pendiente: latencia con el robot en movimiento. Decidir si la dirección por inclinación entra al esquema (ADR nueva).
 
 ## Datos y decisiones ya tomados
 - AMR **Tlaloc**, base **mecanum** (x, y, giro), nominal 1 m/s. NUC: Ubuntu 24.04, **ROS 2 Jazzy**,
@@ -64,8 +61,7 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 ## Convenciones
 - Documentación y comentarios en **español**; identificadores de código en inglés.
 - Commits en estilo Conventional Commits (`docs:`, `feat:`, `fix:`…).
-- Cambio de interfaz ⇒ primero `docs/interfaz-mqtt.md` (subir versión), luego código.
-  (El nombre del archivo se mantiene aunque el transporte sea SSH.)
+- Cambio de interfaz ⇒ primero `docs/interfaz-teleop.md` (subir versión), luego código.
 - Decisión relevante ⇒ nueva ADR en `docs/decisiones/NNNN-titulo.md`.
 - Cambios notables ⇒ `CHANGELOG.md`.
 - Fines de línea LF (`.gitattributes`): el repo se usa en Windows, SteamOS y Linux.

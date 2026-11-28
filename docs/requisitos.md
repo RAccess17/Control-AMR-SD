@@ -20,7 +20,7 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RF-08 | Detectar la caída de la sesión SSH en ambos lados: la NUC se detiene (EOF) y la Deck lo muestra e intenta reconectar. | M | Prueba cortando el WiFi |
 | RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
 | RF-10 | Mostrar telemetría del robot en la Deck (al menos el estado del gate: `BLOCKED`/`ARMED`/`FAULT`). | S | Banco |
-| RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-mqtt.md). | M | Pruebas del script + banco |
+| RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-teleop.md). | M | Pruebas del script + banco |
 | RF-12 | Modo brazo / teaching: cursor virtual en el marco del brazo, vista previa, guardar puntos e ir a ellos con deadman ([ADR-0005](decisiones/0005-modo-brazo-teaching.md), **propuesta**). | C | Pendiente |
 
 ## Esquema de control (acordado)
@@ -44,9 +44,9 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RNF-02 | Corre en SteamOS (modo escritorio) sin modificar el sistema de solo lectura (venv en `$HOME`). | M |
 | RNF-03 | Toda la configuración en un archivo TOML; nada de secretos en el repositorio. | M |
 | RNF-04 | La lógica de control se prueba sin hardware (pytest). | M |
-| RNF-05 | Contrato MQTT versionado en [interfaz-mqtt.md](interfaz-mqtt.md). | M |
+| RNF-05 | Contrato de teleoperación versionado en [interfaz-teleop.md](interfaz-teleop.md). | M |
 | RNF-06 | Desarrollable también en Windows con un mando de Xbox. | S |
-| RNF-07 | Cero interferencia con el trabajo del equipo en la NUC: cambios solo dentro de `~/deck_teleop/` (y la llave SSH), reversibles borrando esa carpeta; nada sobre sus archivos, servicios, entorno ni paquetes ([ICD §1.3](interfaz-mqtt.md), [ADR-0004](decisiones/0004-transporte-ssh.md)). | M |
+| RNF-07 | Cero interferencia con el trabajo del equipo en la NUC: cambios solo dentro de `~/deck_teleop/` (y la llave SSH), reversibles borrando esa carpeta; nada sobre sus archivos, servicios, entorno ni paquetes ([ICD §1.3](interfaz-teleop.md), [ADR-0004](decisiones/0004-transporte-ssh.md)). | M |
 
 ## Fuera de alcance (por ahora)
 - Video del robot en la Deck.

@@ -1,6 +1,7 @@
 # ADR-0005: Modo brazo / teaching con la Steam Deck
 
-- Estado: **Propuesta** (pendiente de revisar con el usuario y con el equipo del brazo)
+- Estado: **Propuesta** (pendiente de revisar con el equipo del brazo). **En pausa:** por decisión del
+  usuario (2026-11-27) primero se termina el control de la base; el brazo va después.
 - Fecha: 2026-11-27
 - Relacionadas: [ADR-0002](0002-deadman-y-no-bloquear-autonomia.md) (deadman/e-stop),
   [ADR-0004](0004-transporte-ssh.md) (SSH), [relevamiento del brazo](../nuc-relevamiento.md#brazo-tlaloc_cobot-revisado-el-2026-11-27-solo-lectura),
@@ -92,6 +93,9 @@ confirma; no hay seguimiento en vivo mientras el brazo vaya a 5 °/s.
 | **B. Toque con la Deck** | Se apoya la Deck en el punto deseado y se aprieta un botón; la posición se obtiene con A | igual que A | Igual que A; es la misma medición pero en un instante |
 | **C. Solo IMU, desplazamiento corto** | Integrar el acelerómetro durante un movimiento corto (≤ 1 s) desde una postura conocida, con corrección de velocidad cero al detenerse (ZUPT) | decenas de cm, empeora rápido | Nada de hardware; sirve solo como experimento para medir el error real |
 
+**Variante elegida para el experimento: C (solo IMU)** — decisión del usuario, 2026-11-27. No requiere
+hardware nuevo. Primero se mide su error real con el visor; A y B quedan como alternativas si C no alcanza.
+
 Reglas para el experimental:
 - Se activa con una opción explícita (`--experimental-posicion`) y se marca en pantalla como EXPERIMENTAL.
 - La pose medida se convierte al marco 0 del brazo y pasa por la **misma** vista previa y validación
@@ -113,7 +117,7 @@ Reglas para el experimental:
 - [ ] Cómo validar la vista previa con su cinemática sin modificarla: importar `cinematica.py`
       desde su `src` (solo lectura) o pedirles un servicio de validación.
 - [ ] Prototipo del cursor en el visor (sin robot): probar el embrague, la proyección `ω · ĝ` y las ganancias.
-- [ ] Experimental: confirmar si el robot tiene (o puede tener) una cámara para la variante A; si no,
-      medir el error real de la variante C con el visor antes de descartarla.
+- [ ] Experimental (variante C elegida): medir con el visor el error de posición de la IMU en
+      desplazamientos cortos. Si no alcanza, evaluar A (cámara + marcador).
 - [ ] Definir la seguridad del brazo con el equipo: ¿el deadman de la Deck basta, o el brazo
       necesita su propio permiso como el gate de la base?
