@@ -3,6 +3,8 @@
 ## [No publicado]
 ### Añadido
 - `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).
+- ADR-0005 (propuesta): modo brazo / teaching con cursor virtual, embrague para el giroscopio y botones traseros solo para guardar puntos; posición física de la Deck como línea experimental; RF-12.
+- `docs/nuc-relevamiento.md`: sección del brazo (`tlaloc_cobot`, 4 GDL, punto a punto a 5 °/s, sin servicio para ir a un punto arbitrario).
 - `docs/pruebas/2026-11-27-mando-deck.md`: controles del mando con la API GameController de SDL y giroscopio (solo con Steam cerrado).
 - `tools/visor_pruebas.py`: visor guiado en la pantalla de la Deck (lanzado por SSH), con cuidado del OLED; modos `--solo-giro` e `--inclinacion` (medición estática del volante).
 - `tools/probe_mando.py` y `tools/prueba_latencia_ssh.py`: herramientas de diagnóstico usadas en las pruebas.

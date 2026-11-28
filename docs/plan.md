@@ -48,6 +48,7 @@ Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él
 
 ## Fase 4 — Mejoras opcionales
 Telemetría en la Deck (RF-10), perfiles de velocidad, interfaz gráfica.
+- [ ] Modo brazo / teaching (RF-12, [ADR-0005](decisiones/0005-modo-brazo-teaching.md), propuesta): depende de que el equipo agregue a `cobot_bridge` un servicio "ir a punto".
 
 ## Riesgos
 

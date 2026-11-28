@@ -69,3 +69,27 @@ publique en `/cmd_vel_nav` compite. Por eso la teleop del equipo se usa con
 - `listener 1883 192.168.50.122` y `listener 8883` (TLS 1.2), ambos con usuario/contraseña y ACL, sin anónimos.
 - Es el canal **NUC ⇄ firmware** (`tlaloc/cmd_vel`, `tlaloc/status`, IMU, encoders) y con FactoryTalk Optix.
 - La teleop **no** lo usa: publicar ahí se saltaría el gate y requeriría tocar `passwd`/`acl` (ADR-0004).
+
+## Brazo: `tlaloc_cobot` (revisado el 2026-11-27, solo lectura)
+Descripción del paquete: *"Puente NUC – S32K312 del cobot de 4 GDL (cinemática CLIK + UART)"*.
+No lo lanza ningún launch file: se corre a mano (`ros2 run tlaloc_cobot cobot_bridge`).
+
+| Aspecto | Valor |
+|---|---|
+| Cinemática | 4 GDL: `q1` giro de la base, `q2` hombro, `q3` codo, `q4` muñeca (cabeceo de la pinza). DH estándar corregida con el CAD (`cinematica.py`, traducción de `Cobot_4GDL_CLIK_Gemelo.m`). |
+| Eslabones | `a = [0, 0.418, 0.380, 0.220]` m, `d1 = 0.180` m ⇒ alcance ≈ 1.0 m desde el hombro |
+| Límites articulares | `q1` ±90° (solo la mitad delantera), `q2` −180…0°, `q3` −315…0°, `q4` ±175° |
+| Espacio de tarea | `x = [x, y, z, φ]` en el marco 0 (eje de `q1`, cara superior del pedestal; piso en z = −0.074 m). φ = cabeceo de la pinza (0 = horizontal). Modo "muñeca paralela al piso" por defecto. |
+| Controlador | CLIK, `T` = 20 ms, `v_max` 0.15 m/s, `qd_max` 0.5 rad/s; revisión de choques con piso, base y hombro (`zona_prohibida`). |
+| Hardware | S32K312 por UART (115200), motores por CAN, reducción 48:1; pinza por servo (1000/1900 µs). |
+| Ejecución | Punto a punto: calcula y revisa **toda** la secuencia, la convierte a comandos `multi` (ángulos) y los manda uno por uno, con un perfil de **5 °/s y 10 °/s²**. No hay control continuo ni *streaming*. |
+| Seguridad | `enviar_movimientos = False` por defecto (simulación); sin `tomar_cero` no se mueve; `/tlaloc/estop` ⇒ `!` + PARO (detiene y sostiene); *watchdog* del firmware (byte cada 200 ms). |
+| Servicios (`std_srvs/Trigger`) | `/cobot/tomar_cero`, `ir_a_trabajo`, `ir_a_lista`, `secuencia_demo`, `ir_a_reposo`, `regresar`, `detener`, `rearmar` |
+| Tópicos | `/cobot/joint_states` (medido), `/cobot/q_plan` (plan de la NUC) |
+
+**Consecuencias para la teleop:**
+- Hoy **no existe** una interfaz para mandar el brazo a un punto arbitrario: solo poses fijas y la demo.
+- El puerto serie lo abre `cobot_bridge`; otro proceso no puede mandar comandos al S32K312 en paralelo.
+  Ir a un punto arbitrario requeriría que **el equipo** agregue un servicio a `cobot_bridge`
+  (no se modifica su código desde este proyecto).
+- Con 5 °/s, el brazo sirve para "definir un punto y luego ir", no para moverlo en vivo con el mando.

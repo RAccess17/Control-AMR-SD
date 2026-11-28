@@ -21,6 +21,7 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
 | RF-10 | Mostrar telemetría del robot en la Deck (al menos el estado del gate: `BLOCKED`/`ARMED`/`FAULT`). | S | Banco |
 | RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-mqtt.md). | M | Pruebas del script + banco |
+| RF-12 | Modo brazo / teaching: cursor virtual en el marco del brazo, vista previa, guardar puntos e ir a ellos con deadman ([ADR-0005](decisiones/0005-modo-brazo-teaching.md), **propuesta**). | C | Pendiente |
 
 ## Esquema de control (acordado)
 

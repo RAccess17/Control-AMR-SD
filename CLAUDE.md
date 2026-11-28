@@ -25,7 +25,9 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
 3. Fase 1 (adelantada a pedido del usuario): mando documentado (`docs/pruebas/2026-11-27-mando-deck.md`).
    Signo del volante resuelto (acelerómetro). Falta decidir si la inclinación/giroscopio entra al esquema (ADR nueva).
-4. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
+4. ADR-0005 (modo brazo / teaching, **propuesta**): revisarla con el usuario y con quien hace
+   `tlaloc_cobot`. El brazo es de 4 GDL, punto a punto a 5 °/s, sin servicio "ir a punto" todavía.
+5. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
 
 ## Datos y decisiones ya tomados
 - AMR **Tlaloc**, base **mecanum** (x, y, giro), nominal 1 m/s. NUC: Ubuntu 24.04, **ROS 2 Jazzy**,
