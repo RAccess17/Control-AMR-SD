@@ -208,3 +208,37 @@ def test_find_stale_bridges_solo_puentes_del_proyecto():
         (50, 1000, []),
     ]
     assert find_stale_bridges(procs, self_pid=20, uid=1000, ancestors={21}) == [10, 11]
+
+
+# ---------------------------------------------------------------- ROS-11 telemetría
+import math as _m
+
+
+def test_reduce_scan_aplica_la_tf_del_lidar():
+    from bridge import reduce_scan
+    # un solo punto a 1 m en el eje +x del LiDAR; LiDAR girado +90° y 0.185 m adelante
+    r = reduce_scan(0.0, 0.01, [1.0], 0.15, 12.0, tf=(0.185, 0.0, _m.pi / 2))
+    k = [i for i, v in enumerate(r) if v]
+    assert len(r) == 180 and len(k) == 1
+    # en base_link el punto queda en (0.185, 1.0): a la izquierda (~79.5°), a ~1.017 m
+    ang = -180 + k[0] * 2
+    assert 78 <= ang <= 80 and r[k[0]] == round(_m.hypot(0.185, 1.0) * 100)
+
+
+def test_reduce_scan_ignora_invalidos_y_toma_el_mas_cercano():
+    from bridge import reduce_scan
+    ranges = [float("inf"), float("nan"), 0.05, 20.0, 2.0, 1.0]
+    r = reduce_scan(0.0, 0.001, ranges, 0.15, 12.0, tf=(0.0, 0.0, 0.0))
+    assert [v for v in r if v] == [100]          # solo el más cercano del sector de 0°
+
+
+def test_telemetria_limitada_y_desactivable():
+    c = BridgeCore()
+    assert sends(c.on_odom(0.1, 0.0, 0.2, 0.0), "odom")[0]["vx"] == 0.1
+    assert c.on_odom(0.1, 0.0, 0.2, 0.05) == []                    # < 0.1 s
+    assert len(sends(c.on_odom(0.1, 0.0, 0.2, 0.11), "odom")) == 1
+    m = sends(c.on_scan([0] * 180, 12.0, 0.0), "scan")[0]
+    assert m["step_deg"] == 2 and m["frame"] == "base_link" and len(m["r_cm"]) == 180
+    assert c.on_scan([0] * 180, 12.0, 0.1) == []                   # < 0.2 s
+    off = BridgeCore(telemetry=False)
+    assert off.on_odom(1, 0, 0, 0.0) == [] and off.on_scan([0] * 180, 12.0, 0.0) == []

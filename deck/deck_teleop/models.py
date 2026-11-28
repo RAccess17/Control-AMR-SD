@@ -42,3 +42,9 @@ class LinkStatus:
     dropped: int = 0
     watchdog: bool = False
     last_message: str = ""
+    # telemetría (ICD v1.2): velocidad medida y LiDAR reducido, con la hora de llegada (monotónica)
+    odom: tuple | None = None          # (vx, vy, wz)
+    odom_rx: float | None = None
+    scan: list | None = None           # r_cm, 180 sectores en base_link
+    scan_rx: float | None = None
+    scan_step_deg: int = 2

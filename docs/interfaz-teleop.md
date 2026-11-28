@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.1** (APROBADO; 1.1 agrega ROS-10, compatible con 1.0) |
+| Versión del documento | **1.2** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría `scan`/`odom`; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -168,6 +168,29 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 ```
 `dropped` = comandos atrasados descartados (§6, punto 4). Sirve para diagnosticar el WiFi.
 
+### 4.7 NUC → Deck: `odom` (≤ 10 Hz) — telemetría, desde v1.2
+Velocidad **medida** del robot (EKF del equipo, `/odom`, en `base_link`):
+```json
+{"v":2,"t":"odom","vx":0.18,"vy":-0.01,"wz":0.05}
+```
+| Campo | Unidad | Notas |
+|---|---|---|
+| `vx`, `vy` | m/s | + adelante / + izquierda (REP-103), en `base_link` |
+| `wz` | rad/s | + antihorario |
+
+### 4.8 NUC → Deck: `scan` (≤ 5 Hz) — telemetría, desde v1.2
+LiDAR (`/scan`) **reducido** y ya expresado en `base_link` (el puente aplica la TF `base_link → laser`,
+hoy 0.185 m adelante y +90° de giro), para que la Deck no tenga que saber cómo va montado:
+```json
+{"v":2,"t":"scan","frame":"base_link","angle_min_deg":-180,"step_deg":2,"r_cm":[0,312,309,"…"],"max_m":12.0}
+```
+| Campo | Notas |
+|---|---|
+| `r_cm` | 180 enteros: distancia (cm, desde el centro de `base_link`) del punto **más cercano** en cada sector de 2°; `0` = sin lectura |
+| `angle_min_deg`, `step_deg` | Sector *i* cubre `[angle_min_deg + i·step_deg, +step_deg)`; 0° = adelante, +90° = izquierda |
+
+≈ 1 KB por mensaje (≈ 5 KB/s). Una Deck con v1.0/1.1 descarta estos tipos sin efecto (ROS-05 del lado Deck).
+
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
@@ -182,6 +205,7 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 | ROS-08 | Topic y servicios configurables por argumentos (`--topic`, `--arm-service`, `--disarm-service`, `--state-topic`) con los valores de §2 por defecto, sin modificar el script. |
 | ROS-09 | No crear nodos con nombres que ya use el equipo (nombre del nodo: `deck_teleop_bridge`). |
 | ROS-10 | **Una sola sesión a la vez.** Al arrancar, `bridge.py` busca otros procesos `bridge.py` de este proyecto del mismo usuario (p. ej. uno que quedó colgado tras un corte de WiFi), les manda SIGTERM (publican cero y salen, ROS-04) y, si en 2 s siguen vivos, SIGKILL. Solo toca procesos cuyo comando incluye `deck_teleop/bridge.py`; **nunca** procesos del equipo. Lo reporta en stderr. |
+| ROS-11 | **Telemetría de solo lectura** (v1.2): se suscribe a `/odom` y `/scan` (QoS de sensores, *best effort*) y lee la TF `base_link → laser` una vez al arrancar (si no está, usa 0.185 m / +90° y lo avisa). Envía `odom` a ≤ 10 Hz y `scan` a ≤ 5 Hz; si no hay datos, no envía nada. No publica nada. Se desactiva con `--no-telemetry`. |
 
 ## 6. Comportamiento temporal
 
@@ -211,7 +235,7 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin cambiar el contrato):
 
 - [ ] Latencia (RNF-01): medición preliminar por la red Tec en [pruebas/2026-11-27-latencia-ssh.md](pruebas/2026-11-27-latencia-ssh.md) (p50 7 ms, p99 106 ms, 1 pico > 300 ms en 60 s). Falta repetirla con el robot en movimiento.
-- [ ] ¿Telemetría en la Deck (batería, estado)? → ampliar `state` (RF-10), leyendo topics existentes sin publicar en ellos.
+- [x] Telemetría en la Deck (RF-10), v1.2: velocidad medida (`odom`) y LiDAR (`scan`). Batería: pendiente.
 - [x] Archivo renombrado a `interfaz-teleop.md` (v1.0).
 
 ## Historial
@@ -223,3 +247,4 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 0.4 | 2026-11-27 | Red de uso: WiFi del Tec (`nuc-tec`). Llave dedicada de la Deck (`id_ed25519_nuc`) agregada a `authorized_keys`, con respaldo. Alias SSH de la Deck. Tailscale descartado para la teleop (otra tailnet). Medición preliminar de latencia. |
 | 1.0 | 2026-11-27 | **Aprobado.** El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate. Archivo renombrado a `interfaz-teleop.md`. Sin cambios en los mensajes respecto a la v0.4. |
 | 1.1 | 2026-11-27 | ROS-10: al arrancar, el puente cierra cualquier puente anterior de este proyecto (sesión colgada tras un corte de WiFi), para que no bloquee a la sesión nueva por ROS-02. Sin cambios en los mensajes. |
+| 1.2 | 2026-11-27 | Telemetría NUC → Deck: `odom` (velocidad medida, §4.7) y `scan` (LiDAR reducido a 180 sectores en `base_link`, §4.8); ROS-11. Compatible: no cambia `v` ni los mensajes existentes. |

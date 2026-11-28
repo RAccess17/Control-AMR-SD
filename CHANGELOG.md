@@ -2,7 +2,11 @@
 
 ## [No publicado]
 ### Añadido
+- **Telemetría en la Deck (ICD v1.2, RF-10):** el puente envía `odom` (velocidad medida del EKF, ≤ 10 Hz) y `scan` (LiDAR reducido a 180 sectores en `base_link`, ≤ 5 Hz; ROS-11). La pantalla muestra un radar con el LiDAR (frente arriba, anillos de 1 m) y los vectores medido (azul) y ordenado (verde), con arco de giro; los puntos del LiDAR se dibujan encima. `--dry-run` simula telemetría.
+- `tools/medir_frenado.py`: distancia de frenado con la odometría del EKF (solo lectura).
 - **MVP de la base:** `nuc_bridge/bridge.py` (stdin JSON → `/cmd_vel_nav` vía el gate del equipo; ROS-01…09) y app `deck/` (`python -m deck_teleop`: GameController, deadman/e-stop/reset, rampa, ráfaga de paro, SSH, pantalla con cuidado del OLED), con 45 pruebas pytest.
+- `docs/pruebas/2026-11-27-fase3.md`: Fase 3 con ruedas en el aire (bloques A y B, salvo el corte de WiFi); FAULT observado por la IMU del equipo.
+- `tools/monitor_gate.py`: monitor de solo lectura del gate para las pruebas con el robot.
 - `docs/pruebas/fase3-checklist.md`: checklist de la prueba con el robot real (ruedas en el aire, seguridad, corte de WiFi, frenado y mapeo).
 - `tools/gate_falso.py`, `tools/prueba_corte_sesion.py` y `docs/pruebas/2026-11-27-mvp-dominio99.md`: pruebas integradas sin robot en el dominio 99.
 
@@ -21,6 +25,8 @@
 - ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
 
 ### Cambiado
+- Pantalla en negro por inactividad: de 30 s a 120 s (`ui.idle_blank_s`).
+- La pantalla avisa «Gate: FAULT → pulsa Start».
 - **ICD v1.0 aprobado** por el equipo de la NUC; archivo renombrado de `interfaz-mqtt.md` a `docs/interfaz-teleop.md`. Fase 0 cerrada.
 - ADR-0005 en pausa (prioridad: control de la base); variante C (solo IMU) elegida para el experimento de posición física.
 - ICD v0.4: red de uso WiFi del Tec; llave dedicada de la Deck autorizada en la NUC; Tailscale descartado (otra tailnet); solo red Tec.

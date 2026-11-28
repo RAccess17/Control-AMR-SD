@@ -2,6 +2,8 @@
 import json
 import time
 
+INCOMING = ("ready", "arm_result", "state", "odom", "scan")
+
 SCHEMA_V = 2
 
 
@@ -37,15 +39,15 @@ def decode(line):
         m = json.loads(line)
     except (ValueError, TypeError):
         return None
-    if not isinstance(m, dict) or m.get("v") != SCHEMA_V or m.get("t") not in (
-            "ready", "arm_result", "state"):
+    if not isinstance(m, dict) or m.get("v") != SCHEMA_V or m.get("t") not in INCOMING:
         return None
     return m
 
 
-def apply(msg, link):
+def apply(msg, link, now=None):
     """Actualiza el LinkStatus con un mensaje del puente."""
     t = msg["t"]
+    now = time.monotonic() if now is None else now
     if t == "ready":
         link.ready = True
         link.armed = False
@@ -63,3 +65,15 @@ def apply(msg, link):
         link.watchdog = bool(msg.get("watchdog"))
         if msg.get("session_armed") is False:
             link.armed = False
+    elif t == "odom":
+        try:
+            link.odom = (float(msg["vx"]), float(msg["vy"]), float(msg["wz"]))
+            link.odom_rx = now
+        except (KeyError, TypeError, ValueError):
+            pass
+    elif t == "scan":
+        r = msg.get("r_cm")
+        if isinstance(r, list) and r and all(isinstance(x, int) for x in r):
+            link.scan = r
+            link.scan_step_deg = int(msg.get("step_deg") or 360 // len(r))
+            link.scan_rx = now

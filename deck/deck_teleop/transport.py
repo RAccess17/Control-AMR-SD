@@ -100,9 +100,32 @@ class ConsoleTransport:
         print(json.dumps(msg, separators=(",", ":")), file=sys.stdout, flush=True)
         if msg["t"] == "arm":
             self.inbox.put({"v": 2, "t": "arm_result", "success": True, "message": "armado (dry-run)"})
+        elif msg["t"] == "cmd":
+            self._last = (msg["linear"]["x"], msg["linear"]["y"], msg["angular"]["z"])
         return True
 
+    def _fake_telemetry(self):
+        """Telemetría simulada: odom = último comando; scan = un cuarto de 4 × 3 m."""
+        import math
+        now = time.monotonic()
+        if now - getattr(self, "_t_tel", 0.0) < 0.2:
+            return
+        self._t_tel = now
+        vx, vy, wz = getattr(self, "_last", (0.0, 0.0, 0.0))
+        self.inbox.put({"v": 2, "t": "odom", "vx": vx, "vy": vy, "wz": wz})
+        r = []
+        for i in range(180):
+            a = math.radians(-180 + (i + 0.5) * 2)
+            c, s_ = math.cos(a), math.sin(a)
+            dx = (2.5 if c > 0 else 1.5) / abs(c) if abs(c) > 1e-6 else 1e9
+            dy = (1.5 if s_ > 0 else 1.5) / abs(s_) if abs(s_) > 1e-6 else 1e9
+            r.append(int(min(dx, dy) * 100))
+        self.inbox.put({"v": 2, "t": "scan", "frame": "base_link", "angle_min_deg": -180,
+                        "step_deg": 2, "r_cm": r, "max_m": 12.0})
+
     def receive(self):
+        if self._alive:
+            self._fake_telemetry()
         out = []
         while True:
             try:

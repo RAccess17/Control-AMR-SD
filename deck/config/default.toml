@@ -22,4 +22,5 @@ stop_burst_s = 0.5
 
 [ui]
 enabled = true
-idle_blank_s = 30.0         # OLED: pantalla en negro tras este tiempo sin tocar el mando
+idle_blank_s = 120.0        # OLED: pantalla en negro tras este tiempo sin tocar el mando
+radar_range_m = 4.0         # alcance mostrado del LiDAR (m)

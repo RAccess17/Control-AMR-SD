@@ -15,6 +15,7 @@ GRIS = (150, 150, 150)
 GRIS_OSC = (70, 70, 70)
 VERDE = (60, 150, 80)
 AMBAR = (170, 130, 40)
+AZUL = (70, 110, 170)       # vector medido (distinto de los puntos grises del LiDAR)
 ROJO = (170, 60, 50)
 
 COLOR_ESTADO = {"OK": VERDE, "NO_DEADMAN": GRIS, "ESTOP": ROJO, "DISCONNECTED": AMBAR}
@@ -74,31 +75,111 @@ class Ui:
             enlace, c_enlace = "NUC: conectado", VERDE
         self._text(self.f_mid, enlace, c_enlace, 50, 120, ox, oy)
 
-        gate = link.gate_state or "sin datos (¿corre la base del robot?)"
-        armado = "armado" if link.armed else "NO armado: pulsa Start"
-        self._text(self.f_mid, f"Gate: {gate}   |   Sesión: {armado}",
-                   VERDE if link.armed else AMBAR, 50, 165, ox, oy)
+        gate = link.gate_state or "sin datos (¿corre la base?)"
+        if gate == "FAULT":
+            self._text(self.f_mid, "Gate: FAULT  ->  pulsa Start para rearmar", ROJO, 50, 165, ox, oy)
+        else:
+            armado = "armado" if link.armed else "NO armado: pulsa Start"
+            self._text(self.f_mid, f"Gate: {gate}  |  Sesión: {armado}",
+                       VERDE if link.armed else AMBAR, 50, 165, ox, oy)
         if link.other_publishers:
-            self._text(self.f_mid, f"Otro programa publica en /cmd_vel_nav ({link.other_publishers}): "
-                       "no se envían comandos", ROJO, 50, 210, ox, oy)
+            self._text(self.f_mid, f"Otro programa publica en /cmd_vel_nav ({link.other_publishers})",
+                       ROJO, 50, 210, ox, oy)
         if link.last_message:
-            self._text(self.f_small, link.last_message[:90], GRIS_OSC, 50, 255, ox, oy)
+            self._text(self.f_small, link.last_message[:60], GRIS_OSC, 50, 255, ox, oy)
 
-        # barras de velocidad
+        # barras de velocidad ordenada
         c = self.cfg.control
+        self._text(self.f_small, "Velocidad ordenada", GRIS_OSC, 50, 300, ox, oy)
         for i, (etq, v, m, u) in enumerate((("Adelante", output.vx, c.max_linear, "m/s"),
                                             ("Lateral", output.vy, c.max_linear, "m/s"),
                                             ("Giro", output.wz, c.max_angular, "rad/s"))):
-            y = 330 + i * 80
+            y = 335 + i * 75
             self._text(self.f_mid, etq, GRIS, 50, y, ox, oy)
-            pygame.draw.rect(self.screen, GRIS_OSC, (230 + ox, y + oy, 600, 34), 2)
+            pygame.draw.rect(self.screen, GRIS_OSC, (200 + ox, y + oy, 360, 34), 2)
             frac = max(-1.0, min(1.0, v / m if m else 0.0))
-            ancho = int(frac * 298)
-            pygame.draw.rect(self.screen, GRIS, (530 + min(0, ancho) + ox, y + 2 + oy, abs(ancho), 30))
-            self._text(self.f_mid, f"{v:+.2f} {u}", GRIS, 860, y, ox, oy)
+            ancho = int(frac * 178)
+            pygame.draw.rect(self.screen, GRIS, (380 + min(0, ancho) + ox, y + 2 + oy, abs(ancho), 30))
+            self._text(self.f_mid, f"{v:+.2f} {u}", GRIS, 575, y, ox, oy)
+
+        self._radar(link, output, ox, oy)
 
         extra = f"   |   descartados: {link.dropped}" if link.dropped else ""
         wd = "   |   watchdog" if link.watchdog else ""
-        self._text(self.f_small, "Start: armar   LB: mantener para mover   B: paro   "
+        self._text(self.f_small, "Start: armar   LB: mover   B: paro   "
                    "Salir: tocar o View + X 2 s" + extra + wd, GRIS_OSC, 50, self.h - 60, ox, oy)
         pygame.display.flip()
+
+    def _radar(self, link, output, ox, oy):
+        """Vista superior: LiDAR (frente arriba), vector medido (gris) y ordenado (verde)."""
+        from .telemetry import nearest, scan_points, to_screen
+        cx, cy, rad = 1010 + ox, 500 + oy, 210
+        rng = self.cfg.ui.radar_range_m
+        s = rad / rng
+        now = time.monotonic()
+        for k in range(1, int(rng) + 1):
+            pygame.draw.circle(self.screen, GRIS_OSC, (cx, cy), int(k * s), 1)
+        self._text(self.f_small, f"{int(rng)} m", GRIS_OSC, cx + rad - 40, cy - 22, 0, 0)
+
+        scan_ok = link.scan is not None and link.scan_rx is not None and now - link.scan_rx < 1.0
+        if scan_ok:
+            d = nearest(link.scan)
+            txt = f"LiDAR: más cercano {d:.2f} m" if d is not None else "LiDAR: sin obstáculos"
+            self._text(self.f_small, txt, AMBAR if d is not None and d < 0.5 else GRIS_OSC,
+                       cx - rad, cy + rad + 10, 0, 0)
+        else:
+            self._text(self.f_small, "LiDAR: sin datos", AMBAR, cx - rad, cy + rad + 10, 0, 0)
+
+        # robot (frente hacia arriba)
+        pygame.draw.polygon(self.screen, GRIS, [(cx, cy - 14), (cx - 10, cy + 10), (cx + 10, cy + 10)], 2)
+
+        # vectores: 1.0 * max_linear ocupa el 60 % del radio
+        esc = 0.6 * rad / max(self.cfg.control.max_linear, 1e-6)
+
+        def flecha(vx, vy, color, ancho):
+            if abs(vx) < 1e-3 and abs(vy) < 1e-3:
+                return
+            ex, ey = to_screen(vx, vy, cx, cy, esc)
+            pygame.draw.line(self.screen, color, (cx, cy), (ex, ey), ancho)
+            ang = math.atan2(ey - cy, ex - cx)
+            for da in (2.6, -2.6):
+                pygame.draw.line(self.screen, color, (ex, ey),
+                                 (int(ex + 14 * math.cos(ang + da)), int(ey + 14 * math.sin(ang + da))), ancho)
+
+        def arco(wz, color, r_px, ancho):
+            """Giro: arco desde el frente del robot con punta de flecha (no se confunde con los anillos)."""
+            if abs(wz) < 0.02:
+                return
+            ext = min(abs(wz) / max(self.cfg.control.max_angular, 1e-6), 1.0) * math.pi * 0.9
+            a0 = math.pi / 2                       # frente (arriba); antihorario (+wz) hacia la izquierda
+            a1 = a0 + ext if wz > 0 else a0 - ext
+            rect = pygame.Rect(cx - r_px, cy - r_px, 2 * r_px, 2 * r_px)
+            pygame.draw.arc(self.screen, color, rect, min(a0, a1), max(a0, a1), ancho)
+            # punta de flecha tangente al final del arco (ángulos de pantalla: y hacia abajo)
+            ex, ey = cx + r_px * math.cos(a1), cy - r_px * math.sin(a1)
+            tang = a1 + (math.pi / 2 if wz > 0 else -math.pi / 2)
+            tx, ty = math.cos(tang), -math.sin(tang)
+            nx, ny = -ty, tx
+            pygame.draw.polygon(self.screen, color, [
+                (ex + 12 * tx, ey + 12 * ty), (ex + 6 * nx, ey + 6 * ny), (ex - 6 * nx, ey - 6 * ny)])
+
+        odom_ok = link.odom is not None and link.odom_rx is not None and now - link.odom_rx < 1.0
+        flecha(output.vx, output.vy, VERDE, 2)
+        arco(output.wz, VERDE, 24, 2)
+        if odom_ok:
+            vx, vy, wz = link.odom
+            flecha(vx, vy, AZUL, 4)
+            arco(wz, AZUL, 32, 4)
+            self._text(self.f_small, f"Medido: vx {vx:+.2f}  vy {vy:+.2f} m/s  wz {wz:+.2f} rad/s",
+                       AZUL, cx - rad, cy + rad + 40, 0, 0)
+        else:
+            self._text(self.f_small, "Medido: sin datos de odometría", AMBAR, cx - rad, cy + rad + 40, 0, 0)
+        self._text(self.f_small, "azul = medido   verde = ordenado   arco = giro", GRIS_OSC,
+                   cx - rad, cy - rad - 30, 0, 0)
+
+        # puntos del LiDAR al final: siempre por encima de los vectores (prioridad del usuario)
+        if scan_ok:
+            for x, y in scan_points(link.scan, -180, link.scan_step_deg, rng):
+                px, py = to_screen(x, y, cx, cy, s)
+                cerca = (x * x + y * y) < 0.5 ** 2
+                pygame.draw.circle(self.screen, AMBAR if cerca else GRIS, (px, py), 4 if cerca else 3)

@@ -74,6 +74,7 @@ def main(argv=None):
         except OSError as e:
             log(f"no se pudo lanzar ssh: {e}")
 
+    tel, tel_log = {}, [time.monotonic()]
     running = True
     try:
         while running:
@@ -103,8 +104,14 @@ def main(argv=None):
             else:
                 for m in transport.receive():
                     protocol.apply(m, link)
+                    tel[m["t"]] = tel.get(m["t"], 0) + 1
                     if m["t"] == "arm_result":
                         log(f"arm_result: {m.get('success')} {m.get('message')}")
+                if now - tel_log[0] >= 30.0:         # diagnóstico de telemetría cada 30 s
+                    tel_log[0] = now
+                    log(f"telemetría 30 s: odom={tel.get('odom', 0)} scan={tel.get('scan', 0)} "
+                        f"último odom={link.odom}")
+                    tel.clear()
                 if not link.ready and now - transport.started_at > cfg.ssh.ready_timeout_s:
                     log("sin 'ready' a tiempo: se cierra y se reintenta")
                     transport.close()

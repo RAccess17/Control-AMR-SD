@@ -33,7 +33,8 @@ class ControlConfig:
 @dataclass
 class UiConfig:
     enabled: bool = True
-    idle_blank_s: float = 30.0     # OLED: oscurecer tras este tiempo sin tocar el mando
+    idle_blank_s: float = 120.0    # OLED: oscurecer tras este tiempo sin tocar el mando
+    radar_range_m: float = 4.0     # alcance mostrado del LiDAR en la pantalla
 
 
 @dataclass
@@ -71,6 +72,8 @@ def validate(cfg):
         raise ValueError("[control] deadzone debe estar en [0, 1)")
     if not 0 <= c.expo <= 1:
         raise ValueError("[control] expo debe estar en [0, 1]")
+    if cfg.ui.radar_range_m <= 0:
+        raise ValueError("[ui] radar_range_m debe ser > 0")
     # saturar a los techos (ADR-0003, regla 1)
     c.max_linear = min(c.max_linear, CEIL_LINEAR)
     c.max_angular = min(c.max_angular, CEIL_ANGULAR)

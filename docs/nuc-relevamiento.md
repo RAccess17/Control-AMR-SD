@@ -65,6 +65,14 @@ publique en `/cmd_vel_nav` compite. Por eso la teleop del equipo se usa con
 `max_velocity [0.20, 0.15, 0.50]`, `min_velocity [-0.15, -0.15, -0.50]`,
 `max_accel [0.5, 0.5, 1.0]`, `max_decel [-0.5, -0.5, -1.0]`.
 
+## LiDAR y odometría (revisado el 2026-11-27)
+- `/scan` (`sensor_msgs/LaserScan`, RPLidar A1, frame `laser`): 720 lecturas cada 0.5° (−179°…180°),
+  0.15–12 m, ≈ 6 Hz. TF `base_link → laser`: (0.185, 0, 0.315) m, **yaw +90°**.
+- `/odom` (EKF, `odom → base_link`) ≈ 15 Hz. **El desplazamiento (`vx`, `vy`) sale de los encoders** y el
+  giro (`wz`) también de la IMU. Prueba del 2026-11-27 **con las ruedas en el aire**: al empujar el robot
+  las ruedas no tocan el piso, así que `vx = vy = 0` exactos y solo cambia `wz` (90 s de empujones,
+  `/tlaloc/wheel/odom_raw` < 0.01 m/s). Es lo esperado. Con los motores girando, los encoders sí miden.
+
 ## MQTT (Mosquitto)
 - `listener 1883 192.168.50.122` y `listener 8883` (TLS 1.2), ambos con usuario/contraseña y ACL, sin anónimos.
 - Es el canal **NUC ⇄ firmware** (`tlaloc/cmd_vel`, `tlaloc/status`, IMU, encoders) y con FactoryTalk Optix.

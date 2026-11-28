@@ -28,6 +28,10 @@ MAX_ANGULAR = 0.60    # rad/s, techo bajo los 0.70 del gate (ADR-0003)
 WATCHDOG_S = 0.30     # ROS-01: menor que los 0.5 s del gate
 EOF_ZERO_S = 0.30     # ROS-04
 STATE_PERIOD_S = 1.0
+ODOM_PERIOD_S = 0.1   # ROS-11: odom ≤ 10 Hz
+SCAN_PERIOD_S = 0.2   # ROS-11: scan ≤ 5 Hz
+SCAN_BINS = 180       # sectores de 2°
+LASER_DEFAULT = (0.185, 0.0, math.pi / 2)   # TF base_link -> laser medida el 2026-11-27
 ZERO = (0.0, 0.0, 0.0)
 
 
@@ -57,6 +61,29 @@ def is_zero(cmd):
     return all(abs(c) <= 1e-9 for c in cmd)
 
 
+def reduce_scan(angle_min, angle_inc, ranges, range_min, range_max, tf=LASER_DEFAULT,
+                bins=SCAN_BINS):
+    """LaserScan → `bins` distancias (cm) en base_link: el punto más cercano de cada sector.
+
+    `tf` = (tx, ty, yaw) de base_link → laser. Sector i cubre [-180° + i·360/bins, …).
+    0 = sin lectura. Puntos fuera de [range_min, range_max] o no finitos se ignoran."""
+    tx, ty, yaw = tf
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    out = [0] * bins
+    step = 2 * math.pi / bins
+    for i, r in enumerate(ranges):
+        if not (isinstance(r, (int, float)) and math.isfinite(r)) or r < range_min or r > range_max:
+            continue
+        a = angle_min + i * angle_inc
+        lx, ly = r * math.cos(a), r * math.sin(a)
+        x, y = tx + c * lx - s_ * ly, ty + s_ * lx + c * ly
+        k = int((math.atan2(y, x) + math.pi) / step) % bins
+        d = int(round(math.hypot(x, y) * 100))
+        if d > 0 and (out[k] == 0 or d < out[k]):
+            out[k] = d
+    return out
+
+
 class BridgeCore:
     """Lógica del puente, sin E/S. Cada método devuelve una lista de acciones:
 
@@ -65,7 +92,7 @@ class BridgeCore:
     ("send", dict)              escribir una línea JSON hacia la Deck
     """
 
-    def __init__(self, topic="/cmd_vel_nav", ros_distro="jazzy", ros_domain_id=None):
+    def __init__(self, topic="/cmd_vel_nav", ros_distro="jazzy", ros_domain_id=None, telemetry=True):
         self.topic = topic
         self.ros_distro = ros_distro
         self.ros_domain_id = ros_domain_id
@@ -81,6 +108,9 @@ class BridgeCore:
         self.motion_enabled = None
         self.other_publishers = 0
         self.last_state_tx = None
+        self.telemetry = telemetry
+        self.last_odom_tx = None
+        self.last_scan_tx = None
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
@@ -204,6 +234,23 @@ class BridgeCore:
                 "gate_state": self.gate_state, "motion_enabled": self.motion_enabled,
                 "other_publishers": self.other_publishers, "session_armed": self.session_armed}
 
+    # ------------------------------------------------------------ telemetría (ROS-11)
+    def on_odom(self, vx, vy, wz, now):
+        if not self.telemetry or (self.last_odom_tx is not None
+                                  and now - self.last_odom_tx < ODOM_PERIOD_S):
+            return []
+        self.last_odom_tx = now
+        return [("send", {"v": SCHEMA_V, "t": "odom", "vx": round(vx, 3), "vy": round(vy, 3),
+                          "wz": round(wz, 3)})]
+
+    def on_scan(self, r_cm, max_m, now):
+        if not self.telemetry or (self.last_scan_tx is not None
+                                  and now - self.last_scan_tx < SCAN_PERIOD_S):
+            return []
+        self.last_scan_tx = now
+        return [("send", {"v": SCHEMA_V, "t": "scan", "frame": "base_link", "angle_min_deg": -180,
+                          "step_deg": 360 // len(r_cm), "r_cm": r_cm, "max_m": round(max_m, 1)})]
+
     def on_eof(self):
         """ROS-04: el que llama publica cero durante EOF_ZERO_S y termina."""
         self.moving = False
@@ -292,6 +339,9 @@ def main(argv=None):
     ap.add_argument("--state-topic", default="/tlaloc/motion_state")
     ap.add_argument("--enabled-topic", default="/tlaloc/motion_enabled")
     ap.add_argument("--rate-hz", type=float, default=50.0)
+    ap.add_argument("--no-telemetry", action="store_true", help="no enviar odom/scan (ROS-11)")
+    ap.add_argument("--odom-topic", default="/odom")
+    ap.add_argument("--scan-topic", default="/scan")
     args = ap.parse_args(argv)
 
     close_stale_bridges()      # ROS-10, antes de crear el publicador
@@ -308,7 +358,8 @@ def main(argv=None):
                "disarm": node.create_client(Trigger, args.disarm_service)}
     domain = os.environ.get("ROS_DOMAIN_ID")
     core = BridgeCore(args.topic, os.environ.get("ROS_DISTRO", "?"),
-                      int(domain) if domain and domain.isdigit() else None)
+                      int(domain) if domain and domain.isdigit() else None,
+                      telemetry=not args.no_telemetry)
     lock = threading.RLock()
 
     def on_state(msg):
@@ -318,6 +369,30 @@ def main(argv=None):
         core.motion_enabled = bool(msg.data)
 
     node.create_subscription(String, args.state_topic, on_state, 10)
+
+    # ---- telemetría de solo lectura (ROS-11)
+    laser_tf = [LASER_DEFAULT]
+    if core.telemetry:
+        from nav_msgs.msg import Odometry
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import LaserScan
+
+        def on_odom(m):
+            t = m.twist.twist
+            with lock:
+                run(core.on_odom(t.linear.x, t.linear.y, t.angular.z, time.monotonic()))
+
+        def on_scan(m):
+            now = time.monotonic()
+            if core.last_scan_tx is not None and now - core.last_scan_tx < SCAN_PERIOD_S:
+                return                      # no reducir scans que no se van a enviar
+            r = reduce_scan(m.angle_min, m.angle_increment, m.ranges, m.range_min, m.range_max,
+                            laser_tf[0])
+            with lock:
+                run(core.on_scan(r, m.range_max, now))
+
+        node.create_subscription(Odometry, args.odom_topic, on_odom, 10)
+        node.create_subscription(LaserScan, args.scan_topic, on_scan, qos_profile_sensor_data)
     node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
 
     # Se cerró la sesión (stdout roto, SIGHUP/SIGTERM): hay que publicar cero y salir.
@@ -387,10 +462,35 @@ def main(argv=None):
     def count_others():
         return max(0, node.count_publishers(args.topic) - 1)
 
-    # esperar un momento a que el descubrimiento DDS vea a los demás
-    t_end = time.monotonic() + 0.5
-    while time.monotonic() < t_end:
+    # esperar un momento a que el descubrimiento DDS vea a los demás (y leer la TF del LiDAR)
+    tf_buf = None
+    if core.telemetry:
+        try:
+            import tf2_ros
+            from rclpy.time import Time as RosTime
+            tf_buf = tf2_ros.Buffer()
+            tf2_ros.TransformListener(tf_buf, node)
+        except ImportError:
+            log("tf2_ros no disponible: TF del LiDAR por defecto")
+    t_start = time.monotonic()
+    while True:
         rclpy.spin_once(node, timeout_sec=0.05)
+        elapsed = time.monotonic() - t_start
+        if tf_buf and laser_tf[0] is LASER_DEFAULT:
+            try:
+                tr = tf_buf.lookup_transform("base_link", "laser", RosTime()).transform
+                q = tr.rotation
+                yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+                laser_tf[0] = (tr.translation.x, tr.translation.y, yaw)
+            except Exception:
+                pass
+        tf_listo = not tf_buf or laser_tf[0] is not LASER_DEFAULT
+        if (elapsed >= 0.5 and tf_listo) or elapsed >= 2.0:
+            break
+    if core.telemetry:
+        fuente = "por defecto" if laser_tf[0] is LASER_DEFAULT else "TF"
+        log("TF base_link->laser (%s): x=%.3f y=%.3f yaw=%.1f°"
+            % (fuente, laser_tf[0][0], laser_tf[0][1], math.degrees(laser_tf[0][2])))
     core.other_publishers = count_others()
     run(core.ready())
     log(f"listo: topic={args.topic} dominio={domain} otros_publicadores={core.other_publishers}")

@@ -206,3 +206,32 @@ def test_lo_que_envia_la_deck_lo_acepta_el_puente():
     core.on_arm_result(True, "ok")
     acts = core.process_lines([protocol.encode(protocol.cmd(0, VelocityCommand(0.1, 0.0, -0.2)))], 0.1)
     assert ("publish", (0.1, 0.0, -0.2)) in acts
+
+
+# ---------------------------------------------------------------- telemetría (ICD v1.2)
+def test_apply_odom_y_scan():
+    link = LinkStatus()
+    protocol.apply(protocol.decode('{"v":2,"t":"odom","vx":0.1,"vy":-0.02,"wz":0.3}'), link, now=5.0)
+    assert link.odom == (0.1, -0.02, 0.3) and link.odom_rx == 5.0
+    scan = {"v": 2, "t": "scan", "step_deg": 2, "r_cm": [0] * 179 + [150]}
+    protocol.apply(scan, link, now=6.0)
+    assert link.scan[-1] == 150 and link.scan_rx == 6.0
+    protocol.apply({"v": 2, "t": "scan", "r_cm": ["x"]}, link, now=7.0)   # inválido: se ignora
+    assert link.scan_rx == 6.0
+
+
+def test_scan_points_y_pantalla():
+    from deck_teleop.telemetry import nearest, scan_points, to_screen
+    r = [0] * 180
+    r[90] = 200          # sector [0°, 2°): al frente
+    r[135] = 100         # sector [90°, 92°): a la izquierda
+    pts = scan_points(r, -180, 2, max_m=4.0)
+    assert len(pts) == 2
+    (xf, yf), (xl, yl) = pts
+    assert xf == pytest.approx(2.0, abs=0.01) and abs(yf) < 0.05
+    assert yl == pytest.approx(1.0, abs=0.01) and abs(xl) < 0.05
+    # frente = arriba, izquierda = izquierda
+    assert to_screen(2.0, 0.0, 500, 400, 100) == (500, 200)
+    assert to_screen(0.0, 1.0, 500, 400, 100) == (400, 400)
+    assert nearest(r) == 1.0 and nearest([0, 0]) is None
+    assert scan_points(r, -180, 2, max_m=1.5) == [pts[1]]
