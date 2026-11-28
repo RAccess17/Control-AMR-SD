@@ -21,12 +21,13 @@ Tareas:
 
 ## Fase 1 — Prueba de concepto (riesgos técnicos)
 Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él.
-- [ ] Leer el mando de la Deck con pygame-ce en modo escritorio (`--probe`): anotar índices de ejes/botones.
-- [ ] Verificar que funciona con Steam Input activo o desactivado.
+- [x] Leer el mando de la Deck con pygame-ce en modo escritorio: controles documentados con la API GameController ([prueba](pruebas/2026-11-27-mando-deck.md)).
+- [x] Con Steam Input activo la lectura funciona (SDL abre el mando físico por HIDAPI). Falta probar los botones con Steam cerrado.
+- [ ] Giroscopio: funciona solo con Steam cerrado. Falta el signo del eje Y, el ruido en reposo y decidir si se usa (ADR nueva).
 - [ ] Sesión SSH Deck → NUC con eco (sin publicar en ROS): medición preliminar hecha ([prueba](pruebas/2026-11-27-latencia-ssh.md)); falta repetirla con el robot en movimiento y en varios puntos.
 - [x] Arranque de sesión (handshake + `source` de ROS 2): 1.0–2.3 s.
 
-**Criterio de salida:** índices del mando documentados y latencia medida (< 100 ms, RNF-01), con el efecto de las pérdidas en TCP caracterizado.
+**Criterio de salida:** controles del mando documentados ✔ y latencia medida (< 100 ms, RNF-01), con el efecto de las pérdidas en TCP caracterizado.
 
 ## Fase 2 — Versión mínima segura (MVP)
 - [ ] `deck/`: capas input, mapping, safety, controller, protocol, transport, con pruebas pytest.

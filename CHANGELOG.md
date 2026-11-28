@@ -3,6 +3,8 @@
 ## [No publicado]
 ### Añadido
 - `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).
+- `docs/pruebas/2026-11-27-mando-deck.md`: controles del mando con la API GameController de SDL y giroscopio (solo con Steam cerrado).
+- `tools/probe_mando.py` y `tools/prueba_latencia_ssh.py`: herramientas de diagnóstico usadas en las pruebas.
 - `docs/pruebas/2026-11-27-latencia-ssh.md`: prueba preliminar de conexión y latencia SSH Deck → NUC.
 - ADR-0004: transporte por SSH en lugar de MQTT.
 - Documentación de la Fase 0: plan, requisitos, ICD MQTT v0.1, arquitectura y ADR-0001/0002.

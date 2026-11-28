@@ -3,6 +3,7 @@
 - Fecha: 2026-11-27
 - Objetivo: validar la red de uso y la llave de la Deck, y tener una primera medida
   de la latencia del canal SSH (adelanto de la Fase 1, RNF-01).
+- Herramienta: [`tools/prueba_latencia_ssh.py`](../../tools/prueba_latencia_ssh.py).
 - Alcance: **no se publicó nada en ROS** y no se dejaron archivos en la NUC. El lado NUC
   fue un eco de Python lanzado por la propia sesión (`python3 -u -c ...`), que terminó al cerrarla.
 
