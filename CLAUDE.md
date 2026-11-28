@@ -13,13 +13,17 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 - **Fase 0 — Definición** (ver `docs/plan.md`). Todavía **no hay código**.
 - El usuario pidió explícitamente **planear antes de programar**: no escribir
   código de `deck/` ni `nuc_bridge/` hasta que el ICD llegue a v1.0 y el usuario lo apruebe.
-- ICD en **v0.3** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
+- ICD en **v0.4** (transporte SSH, adaptado a la NUC real). Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
+- Red de uso: **WiFi del Tec** (`nuc-tec`). La Deck tiene su llave `~/.ssh/id_ed25519_nuc` (ya en `authorized_keys`)
+  y alias `nuc-tec` / `nuc`. **Tailscale descartado** para la Deck → NUC (la NUC está en otra tailnet);
+  Tailscale solo se usa para llegar de la laptop a la Deck.
+- Latencia preliminar (`docs/pruebas/2026-11-27-latencia-ssh.md`): p50 7 ms, p99 106 ms, picos aislados hasta ~400 ms.
 
 ## Pendientes inmediatos
 1. **Confirmar con el equipo** que la teleop puede entrar por `/cmd_vel_nav` y usar
    `/tlaloc/arm_motion` / `/tlaloc/disarm_motion` (ICD §2).
-2. Elegir la red de uso (WiFi del Tec ya verificado; router del robot o Tailscale) y medir latencia.
-3. Llave SSH de la Deck → que el equipo autorice agregarla a `authorized_keys`.
+2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
+3. Fase 1 (adelantada a pedido del usuario): pruebas iniciales del mando en la Deck.
 4. Revisar el ICD con el equipo → v1.0 → pasar a la Fase 1 (prueba de concepto).
 
 ## Datos y decisiones ya tomados

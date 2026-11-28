@@ -12,7 +12,7 @@ Tareas:
 - [x] Revisar la NUC encendida (solo lectura) → [relevamiento](nuc-relevamiento.md), ICD v0.3.
 - [x] Convivencia con Nav2: sin mux; uso con `mapeo.launch.py` y Nav2 detenido (ROS-02).
 - [ ] Confirmar con el equipo el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate.
-- [ ] Elegir la red de uso y autorizar la llave SSH de la Deck.
+- [x] Red de uso: WiFi del Tec. Llave SSH de la Deck generada y autorizada (ICD v0.4).
 - [x] Límites del AMR: nominal 1 m/s; sin aceleración máxima especificada → valores propuestos en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md).
 - [x] ~~Ancho de vía del AMR~~ → el techo angular lo fija el gate del equipo (ADR-0003 rev.).
 - [ ] Revisar el ICD con el equipo y subirlo a v1.0.
@@ -23,8 +23,8 @@ Tareas:
 Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él.
 - [ ] Leer el mando de la Deck con pygame-ce en modo escritorio (`--probe`): anotar índices de ejes/botones.
 - [ ] Verificar que funciona con Steam Input activo o desactivado.
-- [ ] Sesión SSH Deck → NUC con un `bridge.py` mínimo que solo hace eco (sin publicar en ROS): medir latencia ida y vuelta por WiFi y atrasos/ráfagas por TCP.
-- [ ] Medir cuánto tarda en arrancar la sesión (handshake + `source` de ROS 2).
+- [ ] Sesión SSH Deck → NUC con eco (sin publicar en ROS): medición preliminar hecha ([prueba](pruebas/2026-11-27-latencia-ssh.md)); falta repetirla con el robot en movimiento y en varios puntos.
+- [x] Arranque de sesión (handshake + `source` de ROS 2): 1.0–2.3 s.
 
 **Criterio de salida:** índices del mando documentados y latencia medida (< 100 ms, RNF-01), con el efecto de las pérdidas en TCP caracterizado.
 

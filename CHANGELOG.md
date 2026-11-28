@@ -3,11 +3,13 @@
 ## [No publicado]
 ### Añadido
 - `docs/nuc-relevamiento.md`: relevamiento en solo lectura de la NUC (Jazzy, `ROS_DOMAIN_ID` 37, cadena `/cmd_vel_nav` → `motion_safety_gate` → MQTT → firmware).
+- `docs/pruebas/2026-11-27-latencia-ssh.md`: prueba preliminar de conexión y latencia SSH Deck → NUC.
 - ADR-0004: transporte por SSH en lugar de MQTT.
 - Documentación de la Fase 0: plan, requisitos, ICD MQTT v0.1, arquitectura y ADR-0001/0002.
 - ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
 
 ### Cambiado
+- ICD v0.4: red de uso WiFi del Tec; llave dedicada de la Deck autorizada en la NUC; Tailscale descartado (otra tailnet); solo red Tec.
 - ICD v0.3: `bridge.py` publica `Twist` en `/cmd_vel_nav` (a través del gate del equipo), con `linear.y` (base mecanum), mensajes `arm`/`arm_result`, e-stop vía `/tlaloc/disarm_motion`, detección de otros publicadores y ROS-09.
 - ADR-0003 revisada: límites por debajo del gate (0.20 m/s y 0.50 rad/s por defecto; techo 0.35 m/s y 0.60 rad/s); se cierra el pendiente del ancho de vía.
 - ADR-0002 ajustada (B desarma y Start arma el gate); ADR-0004 anota que el Mosquitto existente es el canal NUC ⇄ firmware.

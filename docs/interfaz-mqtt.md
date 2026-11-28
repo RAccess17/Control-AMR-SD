@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | 0.3 (BORRADOR — adaptado a la NUC real; pendiente revisar con el equipo) |
+| Versión del documento | 0.4 (BORRADOR — red y llave definidas; pendiente revisar con el equipo) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -22,14 +22,16 @@
 ### 1.1 Hosts
 | Equipo | Dirección | Usuario | Red | Verificado |
 |---|---|---|---|---|
-| NUC | `10.43.94.69` | `ciberfisicos1` | WiFi del Tec | Sí, desde la Deck (2026-11-27) |
-| NUC | `192.168.50.122` | `ciberfisicos1` | Router del robot (`eno1`) | No |
-| NUC | `100.89.36.8` | `ciberfisicos1` | Tailscale | No (alternativa si no coinciden en red) |
+| NUC | `10.43.94.69` | `ciberfisicos1` | WiFi del Tec — **red de uso elegida** | Sí, con la llave de la Deck (2026-11-27) |
+| NUC | `192.168.50.122` | `ciberfisicos1` | Router del robot (`eno1`) | No (la Deck no está en esa red) |
+| NUC | `100.89.36.8` | `ciberfisicos1` | Tailscale | **Descartado** para la teleop: la NUC está en otra tailnet (cuenta `jpatito16`) |
 | Steam Deck | `steamdeck` (Tailscale) / DHCP en el WiFi del Tec | `deck` | — | Sí |
 
 - **Ruta de operación:** Deck → NUC por SSH directo.
-- **Ruta de desarrollo/administración:** laptop → Deck (Tailscale) → NUC, con `ssh -J`.
-- En la Deck, `~/.ssh/config` define los alias `nuc` y `nuc-tec`, así la IP no queda en el código.
+- **Ruta de desarrollo/administración:** laptop → Deck (Tailscale, solo para llegar a la Deck) → NUC por la red Tec, con `ssh -J`.
+- En la Deck, `~/.ssh/config` (creado el 2026-11-27) define `nuc-tec` (10.43.94.69) y
+  `nuc` (192.168.50.122), todos con `IdentityFile ~/.ssh/id_ed25519_nuc` e
+  `IdentitiesOnly yes`, así la IP no queda en el código.
 
 ### 1.2 Comando de sesión
 La Deck lanza (valores configurables en `config/*.toml`, sección `[ssh]`):
@@ -53,8 +55,12 @@ ssh -T -o BatchMode=yes -o ConnectTimeout=5 \
   `std_msgs` y `std_srvs`, que vienen con ROS 2.
 
 ### 1.3 Autenticación y huella en la NUC
-- Llave ed25519 de la Deck agregada a `~/.ssh/authorized_keys` de `ciberfisicos1`. Opcional:
-  restringirla con `command=` y `restrict` para que solo pueda lanzar el puente.
+- Llave dedicada de la Deck: `~/.ssh/id_ed25519_nuc` (ed25519, sin frase, comentario
+  `deck-teleop@steamdeck`), generada el 2026-11-27. Su línea se **agregó al final** de
+  `~/.ssh/authorized_keys` de `ciberfisicos1`; las tres llaves que ya había quedaron intactas.
+  Respaldo previo en `~/deck_teleop/respaldo/authorized_keys.antes-20261127`.
+  Para quitarla: borrar la línea que termina en `deck-teleop@steamdeck`.
+  Opcional más adelante: restringirla con `command=` y `restrict` para que solo pueda lanzar el puente.
 - **Regla de no interferencia en la NUC:** se permiten cambios en la NUC, siempre que
   **no afecten en nada** el trabajo del equipo. En la práctica:
   - Todo lo de este proyecto vive en `~/deck_teleop/` (o en un `venv` propio dentro de esa carpeta).
@@ -198,9 +204,10 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 - [x] Versión de ROS 2 (`jazzy`), `ROS_DOMAIN_ID` (`37`), `twist_mux` (no existe), topic (`/cmd_vel_nav`) y tipo (`Twist`) — [relevamiento](nuc-relevamiento.md).
 - [x] Convivencia con Nav2: sin mux; se usa con `mapeo.launch.py` y Nav2 detenido, y `bridge.py` no publica si detecta otros publicadores (ROS-02).
 - [ ] **Confirmar con el equipo** que está bien entrar por `/cmd_vel_nav` y usar `/tlaloc/arm_motion` y `/tlaloc/disarm_motion` desde la teleop.
-- [ ] Red de uso: el WiFi del Tec ya funciona (Deck → `10.43.94.69`). Falta decidir si se usa ese, el router del robot o Tailscale, y medir la latencia de cada uno.
-- [ ] Generar la llave de la Deck y que el equipo autorice agregarla a `authorized_keys`.
-- [ ] Medir en la Fase 1 la latencia y los atrasos por TCP en el WiFi (RNF-01).
+- [x] Red de uso: **WiFi del Tec** (`nuc-tec`).
+- [x] ~~Tailscale como respaldo~~ → **descartado** (la NUC está en otra tailnet). Solo red Tec.
+- [x] Llave de la Deck generada y agregada a `authorized_keys` (§1.3).
+- [ ] Latencia (RNF-01): medición preliminar por la red Tec en [pruebas/2026-11-27-latencia-ssh.md](pruebas/2026-11-27-latencia-ssh.md) (p50 7 ms, p99 106 ms, 1 pico > 300 ms en 60 s). Falta repetirla con el robot en movimiento.
 - [ ] ¿Telemetría en la Deck (batería, estado)? → ampliar `state` (RF-10), leyendo topics existentes sin publicar en ellos.
 - [ ] Renombrar el archivo a `interfaz-teleop.md` cuando se apruebe la v1.0.
 
@@ -210,3 +217,4 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 | 0.1 | 2026-11-20 | Borrador inicial (MQTT) |
 | 0.2 | 2026-11-27 | Transporte cambia de MQTT a SSH stdin/stdout (ADR-0004). Esquema `v` = 2 con campo `t` y mensajes `ready`/`state`. Hosts de la NUC, comando de sesión, anti-atraso por TCP, ROS-02/04 reescritos, ROS-07/08 nuevos. Regla de no interferencia (§1.3). Uso previsto: entrenamiento y mapeo. |
 | 0.3 | 2026-11-27 | Adaptado a la NUC real ([relevamiento](nuc-relevamiento.md)): Jazzy, `ROS_DOMAIN_ID` 37, publicar `Twist` en `/cmd_vel_nav` a través de `motion_safety_gate`; `linear.y` (mecanum); mensajes `arm`/`arm_result`; e-stop vía `/tlaloc/disarm_motion`; límites ≤ 0.35 m/s y 0.60 rad/s; ROS-01/02/03/04/06/07/08 ajustados y ROS-09 nuevo. Sin cambio de `v`: la v2 no se ha implementado. |
+| 0.4 | 2026-11-27 | Red de uso: WiFi del Tec (`nuc-tec`). Llave dedicada de la Deck (`id_ed25519_nuc`) agregada a `authorized_keys`, con respaldo. Alias SSH de la Deck. Tailscale descartado para la teleop (otra tailnet). Medición preliminar de latencia. |

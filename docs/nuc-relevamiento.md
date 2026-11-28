@@ -17,7 +17,7 @@
 | Interfaces | `eno1` 192.168.50.122/24 (router del robot), `wlp58s0` 10.43.94.69/21 (WiFi del Tec), `tailscale0` 100.89.36.8 |
 | Servicios relevantes | `mosquitto`, `docker`, `tailscaled` |
 | `twist_mux` | **No instalado** |
-| `authorized_keys` | `raccess-laptop`, `adria@DESKTOP-L36N18H` (×2). La Deck todavía no. |
+| `authorized_keys` | `raccess-laptop`, `adria@DESKTOP-L36N18H` (×2). Se agregó `deck-teleop@steamdeck` el 2026-11-27 (ICD §1.3). |
 
 ## Robot
 - Nombre: **Tlaloc**, base **mecanum** (omnidireccional: `linear.x`, `linear.y`, `angular.z`).
