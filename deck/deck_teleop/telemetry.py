@@ -193,3 +193,25 @@ def robot_to_map(px, py, pose):
     x, y, yaw = pose[0], pose[1], pose[2]
     c, s = math.cos(yaw), math.sin(yaw)
     return x + c * px - s * py, y + s * px + c * py
+
+
+# ---------------------------------------------------------------- silueta del AMR (vista superior)
+# Medidas del URDF del equipo (tlaloc_bringup/urdf/tlaloc.urdf), en base_link (m): lo mismo que
+# dibuja RViz visto desde arriba. (cx, cy, largo_x, ancho_y, parte)
+AMR_TOP_VIEW = (
+    (0.212, 0.212, 0.206, 0.084, "rueda"),     # ruedas mecanum (Ø 0.206 m, ancho 0.084 m)
+    (0.212, -0.212, 0.206, 0.084, "rueda"),
+    (-0.212, 0.212, 0.206, 0.084, "rueda"),
+    (-0.212, -0.212, 0.206, 0.084, "rueda"),
+    (0.0, 0.0, 0.57, 0.335, "chasis"),         # chasis de aluminio 0.57 × 0.335
+    (0.13, 0.0, 0.31, 0.33, "piso"),           # segundo piso (MDF)
+)
+
+
+def amr_polygons(pose, escala=1.0):
+    """Rectángulos de la silueta del AMR en el marco de la pose: [(parte, [(x, y) × 4]), …]."""
+    out = []
+    for cx, cy, lx, ly, parte in AMR_TOP_VIEW:
+        esquinas = [(cx + sx * lx / 2, cy + sy * ly / 2) for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+        out.append((parte, [robot_to_map(x * escala, y * escala, pose) for x, y in esquinas]))
+    return out

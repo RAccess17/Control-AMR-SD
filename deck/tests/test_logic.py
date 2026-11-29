@@ -340,3 +340,17 @@ def test_bateria_de_la_deck(tmp_path):
     (tmp_path / "BAT1" / "status").write_text("Charging\n")
     assert deck_battery(str(tmp_path)) == (46, True)
     assert deck_battery(str(tmp_path / "no_existe")) is None
+
+
+def test_silueta_del_amr():
+    import math
+    from deck_teleop.telemetry import amr_polygons
+    partes = amr_polygons((0.0, 0.0, 0.0))
+    chasis = [p for nombre, p in partes if nombre == "chasis"][0]
+    xs = [x for x, _ in chasis]
+    ys = [y for _, y in chasis]
+    assert (round(max(xs) - min(xs), 3), round(max(ys) - min(ys), 3)) == (0.57, 0.335)
+    # girado 90°: el largo del chasis queda sobre el eje y
+    chasis90 = [p for nombre, p in amr_polygons((1.0, 2.0, math.pi / 2)) if nombre == "chasis"][0]
+    assert round(max(y for _, y in chasis90) - min(y for _, y in chasis90), 3) == 0.57
+    assert len([1 for nombre, _ in partes if nombre == "rueda"]) == 4

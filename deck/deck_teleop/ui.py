@@ -220,10 +220,20 @@ class Ui:
             for sx, sy in scan_points(link.scan, -180, link.scan_step_deg, 8.0):
                 wx, wy = robot_to_map(sx, sy, link.pose)
                 pygame.draw.circle(self.screen, GRIS, world_to_map_screen(wx, wy, m, x0, y0, k), 2)
-        tam = 1.0 if detalle else 1.8          # en el minimapa el robot se dibuja más grande para verlo
-        pts = [world_to_map_screen(*robot_to_map(px_ * tam, py_ * tam, link.pose), m, x0, y0, k)
-               for px_, py_ in ((0.35, 0.0), (-0.2, 0.18), (-0.2, -0.18))]
-        pygame.draw.polygon(self.screen, AZUL, pts)
+        # silueta del AMR a escala (medidas del URDF, como en RViz); en el minimapa, más grande
+        from .telemetry import amr_polygons
+        tam = 1.0 if detalle else 1.8
+        colores = {"rueda": (55, 55, 55), "chasis": (140, 140, 145), "piso": (125, 105, 75)}
+        for parte, poly in amr_polygons(link.pose, tam):
+            pts = [world_to_map_screen(x, y, m, x0, y0, k) for x, y in poly]
+            pygame.draw.polygon(self.screen, colores[parte], pts)
+        # LiDAR (sensor azul) y flecha del frente, para que el rumbo se lea de un vistazo
+        lx, ly = robot_to_map(0.185 * tam, 0.0, link.pose)
+        pygame.draw.circle(self.screen, AZUL, world_to_map_screen(lx, ly, m, x0, y0, k),
+                           max(2, int(0.05 * tam / m["resolution"] * k)))
+        punta = [world_to_map_screen(*robot_to_map(px_ * tam, py_ * tam, link.pose), m, x0, y0, k)
+                 for px_, py_ in ((0.42, 0.0), (0.30, 0.07), (0.30, -0.07))]
+        pygame.draw.polygon(self.screen, AZUL, punta)
 
     def _texto_pose(self, link, x, y, ox, oy):
         now = time.monotonic()

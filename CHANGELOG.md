@@ -2,6 +2,7 @@
 
 ## [No publicado]
 ### Añadido
+- El robot se dibuja en el mapa como la **silueta del AMR a escala**, con las medidas del URDF del equipo (chasis 0.57 × 0.335 m, segundo piso, 4 ruedas mecanum, LiDAR y flecha del frente), como lo muestra RViz visto desde arriba.
 - **Mapa y batería en la Deck (ICD v1.4, ROS-12):** el puente envía el mapa guardado por el equipo (`~/mapas/*.yaml` + `.pgm`, el más reciente; solo lectura; ~2.5 KB comprimido) con sus zonas, la pose del robot (TF `map → base_link` o, si no hay localización, `odom → base_link`) y la batería (`/tlaloc/battery`, `/tlaloc/battery_level`) en `state`. La Deck muestra un **minimapa** junto al radar (zonas y robot) y, con **Y**, el mapa a pantalla completa (toggle; también con el LiDAR proyectado). Arriba se ven la batería del AMR y la de la propia Deck (`/sys/class/power_supply`).
 - Iconos en el escritorio de la Deck (`deck/launcher/`): «Teleop AMR» y «Teleop AMR (prueba, dominio 99)», con `lanzar.sh` (registro en `~/.local/state/deck-teleop/`) e `instalar.sh`.
 - Paredes en el radar: los tramos rectos del LiDAR se detectan con *split-and-merge* (corte en huecos > 35 cm o 3 sectores, división en esquinas > 6 cm, fusión de tramos colineales —también no vecinos, con huecos ≤ 60 cm—, tramos ≥ 5 puntos y ≥ 30 cm, ajuste por mínimos cuadrados) y se dibujan como líneas bajo los puntos (`ui.walls`). Ajustado con un escaneo real del laboratorio.
