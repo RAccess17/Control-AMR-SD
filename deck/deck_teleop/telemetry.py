@@ -215,3 +215,10 @@ def amr_polygons(pose, escala=1.0):
         esquinas = [(cx + sx * lx / 2, cy + sy * ly / 2) for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
         out.append((parte, [robot_to_map(x * escala, y * escala, pose) for x, y in esquinas]))
     return out
+
+
+def map_screen_to_world(px, py, m, x0, y0, px_per_cell):
+    """Inversa de world_to_map_screen: pantalla → marco `map` (m)."""
+    col = (px - x0) / px_per_cell
+    fila = m["height"] - (py - y0) / px_per_cell
+    return m["origin"][0] + col * m["resolution"], m["origin"][1] + fila * m["resolution"]

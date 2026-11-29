@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.4** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería; compatibles con 1.0) |
+| Versión del documento | **1.6** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería, 1.5 = meta de Nav2, 1.6 = enviar metas; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -222,6 +222,48 @@ Tamaño típico: el mapa de 241 × 223 (53 KB crudos) ocupa unos pocos KB compri
 `odom → base_link`: coincide con el mapa **solo si la base arrancó en la zona INICIO** (el origen del mapa)
 y se va desviando con el tiempo. La Deck lo indica en pantalla.
 
+### 4.11 NUC → Deck: `nav` (≤ 2 Hz) — desde v1.5
+Meta en curso de **Nav2** (la mande quien la mande: Optix, RViz…), **solo lectura** ([ADR-0006](decisiones/0006-metas-nav2-desde-la-deck.md), parte A):
+```json
+{"v":2,"t":"nav","status":"EXECUTING","goal":[2.10,-0.80,1.57],"path":[[0.0,0.12],[0.6,0.1],"…"],"remaining_m":2.3,"eta_s":14}
+```
+| Campo | Origen / notas |
+|---|---|
+| `status` | Última meta de `navigate_to_pose` (`/navigate_to_pose/_action/status`): `ACCEPTED`, `EXECUTING`, `CANCELING`, `SUCCEEDED`, `CANCELED`, `ABORTED` o `null` si nunca hubo una |
+| `goal` | `[x, y, yaw]` en `map`: último punto de la ruta del planificador (`/plan`); `null` sin ruta |
+| `path` | Ruta de `/plan` reducida a ≤ 60 puntos `[x, y]` (m, marco `map`) |
+| `remaining_m`, `eta_s` | *Feedback* de la acción (`distance_remaining`, `estimated_time_remaining`); `null` si no hay |
+
+Se envía al cambiar algo y, mientras haya una meta activa, a 2 Hz. Si Nav2 no corre, no se envía.
+
+Desde v1.6, `nav` agrega quién manda y si la Deck puede mandar ([ADR-0006](decisiones/0006-metas-nav2-desde-la-deck.md) parte B):
+```json
+{"…":"…","owner":"other","can_send":false,"blocked_reason":"Optix conectado","clients":["optix_bridge"]}
+```
+| Campo | Notas |
+|---|---|
+| `owner` | `"deck"` si la meta activa la mandó la Deck, `"other"` si otro cliente, `null` sin meta activa |
+| `can_send` | `true` solo si Nav2 está disponible, **no hay otro cliente** conectado y **no hay meta ajena** activa |
+| `blocked_reason` | Motivo cuando `can_send` es `false` (texto para mostrar) |
+| `clients` | Nombres de los otros clientes de `navigate_to_pose` detectados |
+
+### 4.12 Deck → NUC: `goal_check`, `goal_send`, `goal_cancel` — desde v1.6
+```json
+{"v":2,"t":"goal_check","id":3,"x":4.6,"y":2.2,"yaw":1.57}
+{"v":2,"t":"goal_send","id":3,"x":4.6,"y":2.2,"yaw":1.57}
+{"v":2,"t":"goal_cancel","id":3}
+```
+- `goal_check`: el puente pide la ruta a Nav2 con `compute_path_to_pose` **sin mover el robot**.
+- `goal_send`: envía la meta con `navigate_to_pose`. Solo se acepta si `can_send` es `true` en ese momento.
+- `goal_cancel`: cancela la meta **solo si la mandó la Deck**.
+- `id`: entero elegido por la Deck para emparejar la respuesta.
+
+### 4.13 NUC → Deck: `goal_check_result`, `goal_result` — desde v1.6
+```json
+{"v":2,"t":"goal_check_result","id":3,"ok":true,"reason":null,"path_m":5.2}
+{"v":2,"t":"goal_result","id":3,"accepted":false,"reason":"Optix conectado"}
+```
+
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
@@ -238,6 +280,8 @@ y se va desviando con el tiempo. La Deck lo indica en pantalla.
 | ROS-10 | **Una sola sesión a la vez.** Al arrancar, `bridge.py` busca otros procesos `bridge.py` de este proyecto del mismo usuario (p. ej. uno que quedó colgado tras un corte de WiFi), les manda SIGTERM (publican cero y salen, ROS-04) y, si en 2 s siguen vivos, SIGKILL. Solo toca procesos cuyo comando incluye `deck_teleop/bridge.py`; **nunca** procesos del equipo. Lo reporta en stderr. |
 | ROS-11 | **Telemetría de solo lectura** (v1.2): se suscribe a `/odom` y `/scan` (QoS de sensores, *best effort*) y lee la TF `base_link → laser` una vez al arrancar (si no está, usa 0.185 m / +90° y lo avisa). Envía `odom` a ≤ 10 Hz y `scan` a ≤ 5 Hz; si no hay datos, no envía nada. No publica nada. Se desactiva con `--no-telemetry`. |
 | ROS-12 | **Mapa, pose y batería de solo lectura** (v1.4): lee el mapa (`--map`, por defecto el `.yaml` más reciente de `~/mapas/`) y `~/mapas/zonas.yaml` **sin modificarlos**; se suscribe a `/tlaloc/battery` y `/tlaloc/battery_level`; consulta las TF `map → base_link` / `odom → base_link`. No publica nada. Se desactiva con `--no-telemetry`. |
+| ROS-13 | **Meta de Nav2 de solo lectura** (v1.5): se suscribe a `/plan` y al estado y *feedback* de `navigate_to_pose`; no envía ni cancela metas. `nav2_msgs`/`action_msgs` son opcionales: si no están instalados, no hay `nav`. Se desactiva con `--no-telemetry`. |
+| ROS-14 | **Metas desde la Deck sin interrumpir al equipo** (v1.6): `goal_check` usa `compute_path_to_pose` (no mueve el robot); `goal_send` usa `navigate_to_pose` **solo** si no hay otro cliente de esa acción conectado (nodos suscritos a `/navigate_to_pose/_action/status`, sin contar el puente, `bt_navigator` ni `waypoint_follower`) y no hay meta ajena activa; si no, responde `accepted: false` con el motivo. Solo cancela sus propias metas: con `goal_cancel`, con `estop.active` y al cerrarse la sesión (ROS-04). El `estop` sigue desarmando el gate aunque la meta sea ajena (seguridad). |
 
 ## 6. Comportamiento temporal
 
@@ -282,3 +326,5 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 1.2 | 2026-11-27 | Telemetría NUC → Deck: `odom` (velocidad medida, §4.7) y `scan` (LiDAR reducido a 180 sectores en `base_link`, §4.8); ROS-11. Compatible: no cambia `v` ni los mensajes existentes. |
 | 1.3 | 2026-11-27 | `scan` pasa de 180 sectores de 2° a **360 de 1°** (con 2° las paredes lejanas llegaban rotas). Compatible: el tamaño sale de `step_deg`. |
 | 1.4 | 2026-11-28 | Mapa (`map`, §4.9), pose en el mapa (`pose`, §4.10) y batería en `state` (§4.6); ROS-12. Compatible: tipos y campos nuevos. |
+| 1.5 | 2026-11-28 | Mensaje `nav` (§4.11): meta, ruta, estado, distancia y tiempo restantes de Nav2, solo lectura; ROS-13. Envío de metas: propuesta en ADR-0006 parte B (aún no en el ICD). |
+| 1.6 | 2026-11-28 | Enviar metas desde la Deck (§4.12–4.13, ROS-14): verificar ruta, enviar y cancelar las propias; `nav` agrega `owner`, `can_send`, `blocked_reason` y `clients`. **La Deck nunca interrumpe a otro cliente** (Optix, RViz…); el paro sigue desarmando el gate. |

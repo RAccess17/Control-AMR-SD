@@ -354,3 +354,89 @@ def test_silueta_del_amr():
     chasis90 = [p for nombre, p in amr_polygons((1.0, 2.0, math.pi / 2)) if nombre == "chasis"][0]
     assert round(max(y for _, y in chasis90) - min(y for _, y in chasis90), 3) == 0.57
     assert len([1 for nombre, _ in partes if nombre == "rueda"]) == 4
+
+
+def test_apply_nav():
+    link = LinkStatus()
+    protocol.apply(protocol.decode('{"v":2,"t":"nav","status":"EXECUTING","goal":[2.1,-0.8,1.57],'
+                                   '"path":[[0,0],[1,0.5],[2.1,-0.8]],"remaining_m":2.3,"eta_s":14}'),
+                   link, now=3.0)
+    assert link.nav["status"] == "EXECUTING" and link.nav["goal"] == (2.1, -0.8, 1.57)
+    assert link.nav["path"][-1] == (2.1, -0.8) and link.nav_rx == 3.0
+    protocol.apply({"v": 2, "t": "nav", "status": "SUCCEEDED", "goal": None, "path": []}, link, now=4.0)
+    assert link.nav["goal"] is None and link.nav["status"] == "SUCCEEDED"
+
+
+# ---------------------------------------------------------------- metas desde la Deck (ADR-0006 B)
+def _mapa_libre(w=60, h=60, res=0.05):
+    cells = bytearray([0] * (w * h))
+    for c in range(w):                       # muro ocupado en la fila 30
+        cells[30 * w + c] = 100
+    for f in range(0, 5):                    # franja desconocida abajo
+        for c in range(w):
+            cells[f * w + c] = 255
+    return {"width": w, "height": h, "resolution": res, "origin": (0.0, 0.0, 0.0), "cells": bytes(cells)}
+
+
+def test_validar_destino():
+    from deck_teleop.goals import validate_goal
+    m = _mapa_libre()
+    assert validate_goal(m, 1.5, 2.2) == (True, None)
+    assert validate_goal(m, 9.0, 1.0)[1] == "fuera del mapa"
+    assert validate_goal(m, 1.5, 1.6)[1] == "choca con un obstáculo del mapa"   # a < 0.41 m del muro
+    assert validate_goal(m, 1.5, 0.5)[1] == "zona desconocida del mapa"
+
+
+def test_flujo_de_meta_y_cancelaciones():
+    import math
+    from deck_teleop.goals import GoalPlanner
+    m, g = _mapa_libre(), GoalPlanner()
+    g.touch_down(1.5, 2.2, False, "Optix conectado", 0.0)                       # bloqueado
+    assert g.state == "IDLE" and "Optix conectado" in g.message[0]
+    g.touch_down(1.5, 2.2, True, None, 0.0)
+    g.touch_move(1.5, 2.6)                                                       # arrastre hacia +y
+    chk = g.touch_up(1.5, 2.6, m, (0.5, 2.2, 0.0), 0.1)
+    assert chk["t"] == "goal_check" and abs(chk["yaw"] - math.pi / 2) < 1e-3 and g.state == "CHECKING"
+    g.on_check_result({"id": chk["id"], "ok": True, "path_m": 1.2}, 0.5)
+    assert g.state == "CONFIRM" and g.path_m == 1.2
+    snd = g.confirm(1.0)
+    assert snd["t"] == "goal_send" and snd["id"] == chk["id"] and g.state == "SENDING"
+    g.on_goal_result({"id": chk["id"], "accepted": True}, 1.2)
+    assert g.state == "IDLE" and g.message[0] == "Meta enviada a Nav2"
+    assert g.cancel(own_goal_active=True, now=2.0)["t"] == "goal_cancel"        # X cancela la propia
+    assert g.cancel(own_goal_active=False, now=2.0) is None                      # nunca la ajena
+
+
+def test_meta_sin_confirmar_caduca_y_toque_sin_arrastre():
+    import math
+    from deck_teleop.goals import GoalPlanner
+    m, g = _mapa_libre(), GoalPlanner()
+    g.touch_down(1.5, 2.2, True, None, 0.0)
+    chk = g.touch_up(1.5, 2.2, m, (0.5, 2.2, 0.0), 0.0)
+    assert abs(chk["yaw"] - 0.0) < 1e-6                                          # rumbo desde el robot
+    g.on_check_result({"id": chk["id"], "ok": True, "path_m": 1.0}, 0.0)
+    g.tick(16.0)
+    assert g.state == "IDLE" and "Sin confirmar" in g.message[0]
+    g.touch_down(1.5, 1.6, True, None, 20.0)
+    assert g.touch_up(1.5, 1.6, m, None, 20.0) is None and g.valid is False      # cerca del muro
+
+
+def test_pantalla_mundo_ida_y_vuelta():
+    from deck_teleop.telemetry import map_screen_to_world, world_to_map_screen
+    m = {"width": 100, "height": 50, "resolution": 0.1, "origin": (-5.0, -2.5, 0.0)}
+    p = world_to_map_screen(1.2, -0.7, m, 30, 40, 4.0)
+    x, y = map_screen_to_world(*p, m, 30, 40, 4.0)
+    assert abs(x - 1.2) < 0.03 and abs(y + 0.7) < 0.03
+
+
+def test_texto_de_estado_con_sticks_bloqueados():
+    from deck_teleop.textos import estado_barra
+    link = LinkStatus(connected=True, ready=True)
+    assert estado_barra("NO_DEADMAN", link)[0] == "Detenido: mantén LB para mover"
+    link.other_publishers = 1
+    link.nav = {"status": "EXECUTING"}
+    assert estado_barra("NO_DEADMAN", link)[0] == "Navegando (Nav2)"
+    assert estado_barra("OK", link)[0] == "Navegando (Nav2)"
+    link.nav = None
+    assert estado_barra("NO_DEADMAN", link)[0] == "Sticks bloqueados"
+    assert estado_barra("ESTOP", link)[0].startswith("PARO")              # el paro siempre manda

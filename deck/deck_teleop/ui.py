@@ -19,9 +19,41 @@ AZUL = (70, 110, 170)       # vector medido (distinto de los puntos grises del L
 GRIS_PARED = (120, 120, 120)  # paredes detectadas (sus puntos ya no se dibujan)
 ROJO = (170, 60, 50)
 
-COLOR_ESTADO = {"OK": VERDE, "NO_DEADMAN": GRIS, "ESTOP": ROJO, "DISCONNECTED": AMBAR}
-TEXTO_ESTADO = {"OK": "MOVIENDO (LB presionado)", "NO_DEADMAN": "Detenido: mantén LB para mover",
-                "ESTOP": "PARO (B). Start para liberar", "DISCONNECTED": "Mando desconectado"}
+# Tutorial del botón (i): (título, [líneas]). Texto corto: se lee en la Deck a un brazo de distancia.
+TUTORIAL = [
+    ("Controles", [
+        "Start: armar la sesión (y el gate del robot)",
+        "LB (mantener): permite moverse; al soltarlo el robot se detiene",
+        "Stick izquierdo: adelante / atrás / lateral",
+        "Stick derecho: girar",
+        "B: PARO. Se libera con Start (LB y B sueltos)",
+        "Salir: tocar «Salir» o mantener View + X 2 s",
+    ]),
+    ("La pantalla", [
+        "Conexión: NUC, gate del equipo y si la sesión está armada",
+        "Velocidad ordenada: lo que mandas con los sticks",
+        "Radar: LiDAR (frente arriba). Paredes en líneas; ámbar < 0.5 m",
+        "Flecha verde = ordenado · flecha azul = medido · arco = giro",
+        "Mapa: posición del robot, zonas y la meta de Nav2",
+        "Arriba: batería del AMR y de la Deck",
+    ]),
+    ("Mapa y destinos (Nav2)", [
+        "Y: abrir / cerrar el mapa completo",
+        "Toca el mapa para elegir destino; arrastra para fijar el rumbo",
+        "Rojo = no válido (obstáculo, fuera del mapa, sin ruta)",
+        "A: confirmar el destino · X: cancelar",
+        "X sin ventana abierta: cancela tu meta en curso",
+        "Si Optix u otra computadora usa Nav2, la Deck no puede mandar metas",
+    ]),
+    ("Seguridad", [
+        "Soltar LB o pulsar B detiene el robot de inmediato",
+        "Si la conexión se cae, el robot se detiene solo",
+        "Gate en FAULT: revisa el robot y pulsa Start para rearmar",
+        "Con Nav2 en marcha los sticks no mueven el robot",
+        "Sin tocar nada 2 min, la pantalla se apaga (OLED); toca para volver",
+        "Pruebas sin robot: icono «Teleop AMR (prueba)»",
+    ]),
+]
 
 
 class Ui:
@@ -34,16 +66,48 @@ class Ui:
         self.f_big = pygame.font.Font(None, 60)
         self.f_mid = pygame.font.Font(None, 38)
         self.f_small = pygame.font.Font(None, 28)
+        self.f_head = pygame.font.Font(None, 50)
         self.t0 = time.monotonic()
         self.exit_rect = pygame.Rect(self.w - 150, 15, 130, 55)
+        self.info_rect = pygame.Rect(self.w - 215, 15, 55, 55)     # botón (i): tutorial
+        self.tutorial_page = None         # None = cerrado; índice de TUTORIAL si está abierto
         self._walls = (None, [], [])      # (scan_rx, paredes, puntos fuera de paredes): por scan nuevo
         self.view = "radar"               # "radar" | "mapa" (botón Y)
         self._map_cache = (None, None)    # (id del mapa, Surface sin escalar)
         self._map_scaled_cache = {}       # (ancho, alto) -> Surface escalada
         self.deck_battery = None          # (porcentaje, cargando) de la Deck; lo actualiza la app
+        self.planner = None               # GoalPlanner (ADR-0006 B); lo asigna la app
+        self._map_geom = None             # (x0, y0, px_por_celda, mapa) del mapa completo dibujado
 
     def toggle_view(self):
         self.view = "mapa" if self.view == "radar" else "radar"
+
+    def tap_pos(self, ev):
+        """Posición de un toque/clic (solo dedo o mouse real; SDL duplica toques como mouse)."""
+        if ev.type == pygame.FINGERDOWN:
+            return (ev.x * self.w, ev.y * self.h)
+        if ev.type == pygame.MOUSEBUTTONDOWN and not getattr(ev, "touch", False):
+            return ev.pos
+        return None
+
+    def handle_tutorial(self, ev):
+        """Botón (i) y páginas del tutorial. True si el toque se usó aquí (no pasa al mapa)."""
+        p = self.tap_pos(ev)
+        if p is None:
+            return self.tutorial_page is not None and ev.type in (
+                pygame.FINGERMOTION, pygame.FINGERUP, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP)
+        if self.info_rect.collidepoint(p):
+            self.tutorial_page = None if self.tutorial_page is not None else 0
+            return True
+        if self.tutorial_page is not None:
+            if p[0] < self.w / 3:
+                self.tutorial_page = max(0, self.tutorial_page - 1)
+            elif self.tutorial_page >= len(TUTORIAL) - 1:
+                self.tutorial_page = None          # tocar en la última página cierra
+            else:
+                self.tutorial_page += 1
+            return True
+        return False
 
     def wants_exit(self, ev):
         if ev.type == pygame.MOUSEBUTTONDOWN and self.exit_rect.collidepoint(ev.pos):
@@ -71,82 +135,212 @@ class Ui:
             return
 
         if self.view == "mapa":
-            self._draw_full_map(safety_state, link, ox, oy)
+            self._draw_full_map(safety_state, link, ox, oy, flip=False)
+            self._tutorial()
+            pygame.display.flip()
             return
 
-        pygame.draw.rect(self.screen, GRIS_OSC, self.exit_rect, 2, border_radius=10)
-        self._text(self.f_mid, "Salir", GRIS, self.exit_rect.x + 30, self.exit_rect.y + 13, 0, 0)
+        self._barra_superior(safety_state, link, ox, oy)
 
-        color = COLOR_ESTADO.get(safety_state, GRIS)
-        self._text(self.f_big, TEXTO_ESTADO.get(safety_state, safety_state), color, 50, 40, ox, oy)
-
+        # ---- sección Conexión (izquierda, arriba)
+        self._seccion(20, 90, 610, 150, "Conexión", ox, oy)
         if not link.connected:
             enlace, c_enlace = "NUC: sin conexión (reintentando...)", AMBAR
         elif not link.ready:
             enlace, c_enlace = "NUC: conectando...", AMBAR
         else:
             enlace, c_enlace = "NUC: conectado", VERDE
-        self._text(self.f_mid, enlace, c_enlace, 50, 120, ox, oy)
-
+        self._text(self.f_mid, enlace, c_enlace, 40, 120, ox, oy)
         dom = self.cfg.ssh.ros_domain_id
         if dom != 37:   # 37 = dominio del equipo; cualquier otro es una prueba aislada
-            self._text(self.f_mid, f"PRUEBA: dominio {dom}, sin robot", AMBAR, 600, 120, ox, oy)
-        gate = link.gate_state or ("sin datos (normal en prueba)" if dom != 37
-                                   else "sin datos (¿corre la base?)")
+            self._text(self.f_small, f"PRUEBA (dominio {dom})", AMBAR, 440, 126, ox, oy)
+        gate = link.gate_state or "sin datos"
         if gate == "FAULT":
-            self._text(self.f_mid, "Gate: FAULT  ->  pulsa Start para rearmar", ROJO, 50, 165, ox, oy)
+            self._text(self.f_mid, "Gate: FAULT", ROJO, 40, 160, ox, oy)
         else:
-            armado = "armado" if link.armed else "NO armado: pulsa Start"
-            self._text(self.f_mid, f"Gate: {gate}  |  Sesión: {armado}",
-                       VERDE if link.armed else AMBAR, 50, 165, ox, oy)
+            self._text(self.f_mid, f"Gate: {gate}", VERDE if gate == "ARMED" else AMBAR, 40, 160, ox, oy)
+        sesion = "Sesión: armada" if link.armed else "Sesión: pulsa Start"
+        self._text(self.f_mid, sesion, VERDE if link.armed else AMBAR, 330, 160, ox, oy)
+        # tercera línea: solo avisos que piden hacer algo
         if link.other_publishers:
-            self._text(self.f_mid, f"Otro programa publica en /cmd_vel_nav ({link.other_publishers})",
-                       ROJO, 50, 210, ox, oy)
-        if link.last_message:
-            self._text(self.f_small, link.last_message[:60], GRIS_OSC, 50, 255, ox, oy)
+            nav_activo = link.nav is not None and link.nav.get("status") in ("ACCEPTED", "EXECUTING")
+            aviso = ("Nav2 activo: sticks deshabilitados" if nav_activo
+                     else f"Otro programa publica en /cmd_vel_nav")
+            self._text(self.f_small, aviso, ROJO, 40, 202, ox, oy)
+        elif gate == "FAULT":
+            self._text(self.f_small, "Pulsa Start para rearmar", ROJO, 40, 202, ox, oy)
+        elif link.last_message and not link.last_message.startswith("puente listo"):
+            self._text(self.f_small, link.last_message[:50], GRIS_OSC, 40, 202, ox, oy)
 
-        # barras de velocidad ordenada (compactas: debajo va el minimapa)
+        # ---- sección Velocidad ordenada (izquierda, centro)
+        self._seccion(20, 250, 610, 200, "Velocidad ordenada", ox, oy)
         c = self.cfg.control
-        self._text(self.f_small, "Velocidad ordenada", GRIS_OSC, 50, 290, ox, oy)
-        for i, (etq, v, m, u) in enumerate((("Adelante", output.vx, c.max_linear, "m/s"),
-                                            ("Lateral", output.vy, c.max_linear, "m/s"),
-                                            ("Giro", output.wz, c.max_angular, "rad/s"))):
-            y = 320 + i * 58
-            self._text(self.f_mid, etq, GRIS, 50, y, ox, oy)
-            pygame.draw.rect(self.screen, GRIS_OSC, (200 + ox, y + oy, 360, 34), 2)
+        for k_, (etq, v, m, u) in enumerate((("Adelante", output.vx, c.max_linear, "m/s"),
+                                             ("Lateral", output.vy, c.max_linear, "m/s"),
+                                             ("Giro", output.wz, c.max_angular, "rad/s"))):
+            y = 285 + k_ * 52
+            self._text(self.f_mid, etq, GRIS, 40, y, ox, oy)
+            pygame.draw.rect(self.screen, GRIS_OSC, (170 + ox, y + oy, 300, 30), 2)
             frac = max(-1.0, min(1.0, v / m if m else 0.0))
-            ancho = int(frac * 178)
-            pygame.draw.rect(self.screen, GRIS, (380 + min(0, ancho) + ox, y + 2 + oy, abs(ancho), 30))
-            self._text(self.f_mid, f"{v:+.2f} {u}", GRIS, 575, y, ox, oy)
+            ancho = int(frac * 148)
+            pygame.draw.rect(self.screen, GRIS, (320 + min(0, ancho) + ox, y + 2 + oy, abs(ancho), 26))
+            self._text(self.f_mid, f"{v:+.2f} {u}", GRIS, 485, y, ox, oy)
 
-        self._baterias(link, 700, 80, ox, oy)
+        # ---- sección Mapa (izquierda, abajo): minimapa + pose + meta
+        self._seccion(20, 460, 610, 270, "Mapa  (Y: ampliar)", ox, oy)
+        if link.map is not None:
+            self._draw_map(link, 30 + ox, 490 + oy, 300, 230, detalle=False)
+            self._texto_pose(link, 345, 495, ox, oy)
+            self._texto_meta(link, 345, 560, ox, oy)
+            nav = link.nav or {}
+            if nav and not nav.get("can_send"):
+                self._text(self.f_small, "Metas: deshabilitadas", AMBAR, 345, 650, ox, oy)
+                self._text(self.f_small, f"({nav.get('blocked_reason') or 'Nav2 no disponible'})"[:34],
+                           AMBAR, 345, 676, ox, oy)
+        else:
+            self._text(self.f_small, "Sin mapa", GRIS_OSC, 40, 500, ox, oy)
+
+        # ---- sección Radar (derecha)
+        self._seccion(650, 90, 610, 640, "Radar  (LiDAR y velocidad)", ox, oy)
         self._radar(link, output, ox, oy)
 
-        # minimapa (Y: mapa a pantalla completa)
-        if link.map is not None:
-            self._text(self.f_small, "Mapa  (Y: ampliar)", GRIS_OSC, 50, 498, ox, oy)
-            self._draw_map(link, 50 + ox, 525 + oy, 250, 185, detalle=False)
-            self._texto_pose(link, 320, 560, ox, oy)
-        else:
-            self._text(self.f_small, "Mapa: sin datos", GRIS_OSC, 50, 498, ox, oy)
-
         self._ayuda(link, "Y: mapa", ox, oy)
+        self._tutorial()
         pygame.display.flip()
 
-    def _draw_full_map(self, safety_state, link, ox, oy):
-        """Y: mapa a pantalla completa, con una línea de estado arriba (se sigue manejando)."""
+    def _tutorial(self):
+        """Páginas del botón (i), sobre las secciones (la barra superior sigue visible)."""
+        if self.tutorial_page is None:
+            return
+        titulo, lineas = TUTORIAL[self.tutorial_page]
+        caja = pygame.Rect(60, 100, self.w - 120, 610)
+        pygame.draw.rect(self.screen, NEGRO, caja)
+        pygame.draw.rect(self.screen, GRIS_OSC, caja, 2, border_radius=14)
+        self._text(self.f_big, titulo, GRIS, caja.x + 40, caja.y + 30, 0, 0)
+        self._text(self.f_small, f"{self.tutorial_page + 1} / {len(TUTORIAL)}", GRIS_OSC,
+                   caja.right - 90, caja.y + 44, 0, 0)
+        for i, l in enumerate(lineas):
+            self._text(self.f_mid, "·  " + l, GRIS, caja.x + 40, caja.y + 120 + i * 62, 0, 0)
+        pie = ("Toca: siguiente   ·   toca a la izquierda: anterior   ·   (i): cerrar"
+               if self.tutorial_page < len(TUTORIAL) - 1 else "Toca para cerrar   ·   toca a la izquierda: anterior")
+        self._text(self.f_small, pie, GRIS_OSC, caja.x + 40, caja.bottom - 50, 0, 0)
+
+    def _seccion(self, x, y, w, h, titulo, ox, oy):
+        """Marco tenue con título: separa la pantalla en secciones."""
+        pygame.draw.rect(self.screen, (40, 40, 40), (x + ox, y + oy, w, h), 1, border_radius=8)
+        tw, th = self.f_small.size(titulo)
+        pygame.draw.rect(self.screen, NEGRO, (x + 8 + ox, y - 10 + oy, tw + 8, th))
+        self._text(self.f_small, titulo, GRIS_OSC, x + 12, y - 9, ox, oy)
+
+    def _barra_superior(self, safety_state, link, ox, oy):
+        """Igual en la vista normal y en el mapa completo."""
         pygame.draw.rect(self.screen, GRIS_OSC, self.exit_rect, 2, border_radius=10)
         self._text(self.f_mid, "Salir", GRIS, self.exit_rect.x + 30, self.exit_rect.y + 13, 0, 0)
-        color = COLOR_ESTADO.get(safety_state, GRIS)
-        self._text(self.f_mid, TEXTO_ESTADO.get(safety_state, safety_state), color, 50, 25, ox, oy)
-        self._baterias(link, 50, 62, ox, oy)
+        self._bat_x = self._baterias(link, None, 32, ox, oy, derecha=self.info_rect.x - 18)
+        from .textos import estado_barra
+        texto, tono = estado_barra(safety_state, link)
+        color = {"verde": VERDE, "gris": GRIS, "rojo": ROJO, "ambar": AMBAR, "azul": AZUL}[tono]
+        # si no cabe antes de las baterías, se usa la fuente mediana (misma regla en ambas vistas)
+        fuente = self.f_head if self.f_head.size(texto)[0] <= self._bat_x - 50 else self.f_mid
+        self._text(fuente, texto, color, 24, 22 if fuente is self.f_head else 30, ox, oy)
+        pygame.draw.rect(self.screen, GRIS_OSC, self.info_rect, 2, border_radius=27)
+        self._text(self.f_mid, "i", GRIS, self.info_rect.x + 23, self.info_rect.y + 13, 0, 0)
+
+    def _texto_meta(self, link, x, y, ox, oy):
+        """Meta en curso de Nav2 (ICD v1.5), la mande quien la mande."""
+        nav = link.nav
+        fresco = nav is not None and link.nav_rx is not None and time.monotonic() - link.nav_rx < 5.0
+        if not fresco or (nav["goal"] is None and nav["status"] is None):
+            self._text(self.f_small, "Meta: ninguna", GRIS_OSC, x, y, ox, oy)
+            return
+        st = nav["status"] or "sin estado"
+        col = {"EXECUTING": VERDE, "ACCEPTED": VERDE, "SUCCEEDED": GRIS, "ABORTED": ROJO,
+               "CANCELED": AMBAR, "CANCELING": AMBAR}.get(st, GRIS)
+        if nav["goal"] is not None:
+            gx, gy, gyaw = nav["goal"]
+            self._text(self.f_small, f"Meta: x {gx:+.2f}  y {gy:+.2f}  {math.degrees(gyaw):+.0f}°", VERDE,
+                       x, y, ox, oy)
+        self._text(self.f_small, f"Nav2: {st}", col, x, y + 26, ox, oy)
+        resto = []
+        if nav["remaining_m"] is not None:
+            resto.append(f"faltan {nav['remaining_m']:.1f} m")
+        if nav["eta_s"] is not None:
+            resto.append(f"~{nav['eta_s']} s")
+        if resto:
+            self._text(self.f_small, "  ·  ".join(resto), col, x, y + 52, ox, oy)
+
+    def screen_to_world(self, px, py):
+        """Toque en el mapa completo → (x, y) en `map`, o None si cae fuera del mapa."""
+        from .telemetry import map_screen_to_world
+        if self.view != "mapa" or self._map_geom is None:
+            return None
+        x0, y0, k, m, mw, mh = self._map_geom
+        if not (x0 <= px <= x0 + mw and y0 <= py <= y0 + mh):
+            return None
+        return map_screen_to_world(px, py, m, x0, y0, k)
+
+    def _destino(self, link):
+        """Punto elegido, aviso de estado y ventana de confirmación (ADR-0006 B)."""
+        from .telemetry import world_to_map_screen
+        g, geom = self.planner, self._map_geom
+        if g is None or geom is None:
+            return
+        x0, y0, k, m, mw, mh = geom
+        nav = link.nav or {}
+        if g.candidate is not None and g.state != "IDLE" or (g.candidate is not None and g.valid is False):
+            gx, gy, yaw = g.candidate
+            col = ROJO if g.valid is False else VERDE if g.state in ("CONFIRM", "SENDING") else AMBAR
+            p = world_to_map_screen(gx, gy, m, x0, y0, k)
+            r = max(6, int(0.41 / m["resolution"] * k))          # huella del robot a escala
+            pygame.draw.circle(self.screen, col, p, r, 2)
+            f = world_to_map_screen(gx + 0.6 * math.cos(yaw), gy + 0.6 * math.sin(yaw), m, x0, y0, k)
+            pygame.draw.line(self.screen, col, p, f, 3)
+        # línea de ayuda / estado (arriba del mapa)
+        if g.message:
+            txt, col = g.message[0], ROJO if g.message[1] else VERDE
+        elif g.state == "CHECKING":
+            txt, col = "Verificando ruta con Nav2…", AMBAR
+        elif not nav.get("can_send"):
+            txt, col = f"Metas deshabilitadas: {nav.get('blocked_reason') or 'Nav2 no disponible'}", AMBAR
+        elif nav.get("owner") == "deck":
+            txt, col = "Toca el mapa para cambiar el destino   ·   X: cancelar mi meta", GRIS
+        else:
+            txt, col = "Toca el mapa para elegir un destino (arrastra para fijar el rumbo)", GRIS
+        self._text(self.f_small, txt, col, 210, 98, 0, 0)
+        # ventana de confirmación
+        if g.state in ("CONFIRM", "SENDING"):
+            gx, gy, yaw = g.candidate
+            # la ventana va en la mitad del mapa opuesta al destino, para no taparlo
+            py_dest = world_to_map_screen(gx, gy, m, x0, y0, k)[1]
+            arriba = py_dest > y0 + mh / 2
+            caja = pygame.Rect(self.w // 2 - 320, (y0 + 20) if arriba else (y0 + mh - 210), 640, 190)
+            pygame.draw.rect(self.screen, NEGRO, caja)
+            pygame.draw.rect(self.screen, VERDE, caja, 2, border_radius=12)
+            self._text(self.f_mid, "¿Enviar el robot a este destino?", GRIS, caja.x + 24, caja.y + 18, 0, 0)
+            ruta = f"ruta de {g.path_m:.1f} m" if g.path_m is not None else "ruta verificada"
+            self._text(self.f_small, f"x {gx:+.2f}  y {gy:+.2f} m   rumbo {math.degrees(yaw):+.0f}°   ·   {ruta}",
+                       GRIS, caja.x + 24, caja.y + 70, 0, 0)
+            if g.state == "SENDING":
+                self._text(self.f_mid, "Enviando…", AMBAR, caja.x + 24, caja.y + 120, 0, 0)
+            else:
+                resta = max(0, int(g.deadline - time.monotonic())) if g.deadline else 0
+                self._text(self.f_mid, f"A: confirmar     X: cancelar     ({resta} s)", VERDE,
+                           caja.x + 24, caja.y + 120, 0, 0)
+
+    def _draw_full_map(self, safety_state, link, ox, oy, flip=True):
+        """Y: mapa a pantalla completa, con la barra de estado arriba (se sigue manejando)."""
+        self._barra_superior(safety_state, link, ox, oy)
+        self._seccion(20, 90, 1240, 640, "Mapa  (Y: volver)", ox, oy)
         if link.map is not None:
-            self._draw_map(link, 40 + ox, 105 + oy, 1200, 590, detalle=True)
-            self._texto_pose(link, 50, 702, ox, oy)
+            self._draw_map(link, 30 + ox, 110 + oy, 1220, 560, detalle=True)
+            self._destino(link)
+            self._texto_pose(link, 40, 680, ox, oy)
+            self._texto_meta(link, 660, 680, ox, oy)
         else:
             self._text(self.f_mid, "Sin mapa: el puente no encontró ~/mapas/*.yaml", AMBAR, 50, 380, ox, oy)
         self._ayuda(link, "Y: volver", ox, oy)
-        pygame.display.flip()
+        if flip:
+            pygame.display.flip()
 
     def _ayuda(self, link, y_txt, ox, oy):
         extra = f"   |   descartados: {link.dropped}" if link.dropped else ""
@@ -154,8 +348,8 @@ class Ui:
         self._text(self.f_small, f"Start: armar   LB: mover   B: paro   {y_txt}   "
                    "Salir: tocar o View + X 2 s" + extra + wd, GRIS_OSC, 50, self.h - 40, ox, oy)
 
-    def _baterias(self, link, x, y, ox, oy):
-        """Batería del AMR (ICD v1.4) y de la propia Deck."""
+    def _baterias(self, link, x, y, ox, oy, derecha=None):
+        """Batería del AMR (ICD v1.4) y de la propia Deck. Con `derecha`, alineadas a ese borde."""
         nivel = link.battery_level
         if link.battery_v is None:
             amr, col = "AMR: sin dato", AMBAR if link.ready else GRIS_OSC
@@ -165,14 +359,21 @@ class Ui:
             col = {"BAJA": AMBAR, "CRITICA": ROJO}.get(nivel, GRIS)
             if nivel in ("BAJA", "CRITICA"):
                 amr += f" {nivel}"
-        self.screen.blit(self.f_mid.render(amr, True, col), (x + ox, y + oy))
-        ancho = self.f_mid.size(amr)[0]
+        deck, dcol = None, GRIS
         if self.deck_battery is not None:
             p, cargando = self.deck_battery
             deck = f"Deck: {p} %" + (" (cargando)" if cargando else "")
             dcol = ROJO if p < 10 and not cargando else AMBAR if p < 20 and not cargando else GRIS
+        ancho = self.f_mid.size(amr)[0]
+        if derecha is not None:
+            total = ancho + (34 + self.f_mid.size(deck)[0] if deck else 0)
+            x = derecha - total
+        self.screen.blit(self.f_mid.render(amr, True, col), (x + ox, y + oy))
+        x_ini = x
+        if deck:
             self._text(self.f_mid, "·", GRIS_OSC, x + ancho + 14, y, ox, oy)
             self._text(self.f_mid, deck, dcol, x + ancho + 34, y, ox, oy)
+        return x_ini
 
     def _map_scaled(self, m, w, h):
         """Superficie del mapa escalada a (w, h); se arma una vez por mapa y tamaño."""
@@ -206,6 +407,8 @@ class Ui:
         k = fit_map(m["width"], m["height"], bw, bh)
         mw, mh = int(m["width"] * k), int(m["height"] * k)
         x0, y0 = bx + (bw - mw) // 2, by + (bh - mh) // 2
+        if detalle:
+            self._map_geom = (x0, y0, k, m, mw, mh)
         self.screen.blit(self._map_scaled(m, mw, mh), (x0, y0))
         pygame.draw.rect(self.screen, GRIS_OSC, (x0 - 1, y0 - 1, mw + 2, mh + 2), 1)
         for nombre, (zx, zy, _) in m["zones"].items():
@@ -214,6 +417,23 @@ class Ui:
             if detalle:
                 self._text(self.f_small, nombre, VERDE, p[0] + 8, p[1] - 10, 0, 0)
         now = time.monotonic()
+        # ruta y meta de Nav2 (ICD v1.5): verde tenue la ruta, verde la meta con su rumbo
+        nav = link.nav
+        if nav is not None and link.nav_rx is not None and now - link.nav_rx < 5.0:
+            activa = nav["status"] in ("ACCEPTED", "EXECUTING", "CANCELING")
+            if activa and len(nav["path"]) >= 2:
+                pygame.draw.lines(self.screen, (40, 110, 60), False,
+                                  [world_to_map_screen(x, y, m, x0, y0, k) for x, y in nav["path"]],
+                                  3 if detalle else 2)
+            if nav["goal"] is not None and (activa or nav["status"] is None):
+                gx, gy, gyaw = nav["goal"]
+                g = world_to_map_screen(gx, gy, m, x0, y0, k)
+                r = 9 if detalle else 5
+                pygame.draw.circle(self.screen, VERDE, g, r, 2)
+                pygame.draw.line(self.screen, VERDE, (g[0] - r, g[1]), (g[0] + r, g[1]), 1)
+                pygame.draw.line(self.screen, VERDE, (g[0], g[1] - r), (g[0], g[1] + r), 1)
+                f = world_to_map_screen(gx + 0.5 * math.cos(gyaw), gy + 0.5 * math.sin(gyaw), m, x0, y0, k)
+                pygame.draw.line(self.screen, VERDE, g, f, 2)
         if link.pose is None or link.pose_rx is None or now - link.pose_rx >= 2.0:
             return
         if detalle and link.scan is not None and link.scan_rx is not None and now - link.scan_rx < 1.0:
@@ -238,7 +458,7 @@ class Ui:
     def _texto_pose(self, link, x, y, ox, oy):
         now = time.monotonic()
         if link.pose is None or link.pose_rx is None or now - link.pose_rx >= 2.0:
-            self._text(self.f_small, "Sin posición (¿corre la base?)", AMBAR, x, y, ox, oy)
+            self._text(self.f_small, "Sin posición", AMBAR, x, y, ox, oy)
             return
         px_, py_, yaw, frame = link.pose
         self._text(self.f_small, f"x {px_:+.2f}  y {py_:+.2f} m  rumbo {math.degrees(yaw):+.0f}°",
@@ -249,7 +469,7 @@ class Ui:
     def _radar(self, link, output, ox, oy):
         """Vista superior: LiDAR (frente arriba), vector medido (gris) y ordenado (verde)."""
         from .telemetry import extract_walls, nearest, points_off_walls, scan_points, to_screen
-        cx, cy, rad = 1010 + ox, 500 + oy, 210
+        cx, cy, rad = 955 + ox, 400 + oy, 220
         rng = self.cfg.ui.radar_range_m
         s = rad / rng
         now = time.monotonic()
@@ -260,11 +480,9 @@ class Ui:
         scan_ok = link.scan is not None and link.scan_rx is not None and now - link.scan_rx < 1.0
         if scan_ok:
             d = nearest(link.scan)
-            txt = f"LiDAR: más cercano {d:.2f} m" if d is not None else "LiDAR: sin obstáculos"
+            txt = f"Obstáculo más cercano: {d:.2f} m" if d is not None else "Sin obstáculos cerca"
             self._text(self.f_small, txt, AMBAR if d is not None and d < 0.5 else GRIS_OSC,
                        cx - rad, cy + rad + 10, 0, 0)
-        else:
-            self._text(self.f_small, "LiDAR: sin datos", AMBAR, cx - rad, cy + rad + 10, 0, 0)
 
         # robot (frente hacia arriba)
         pygame.draw.polygon(self.screen, GRIS, [(cx, cy - 14), (cx - 10, cy + 10), (cx + 10, cy + 10)], 2)
@@ -306,12 +524,10 @@ class Ui:
             vx, vy, wz = link.odom
             flecha(vx, vy, AZUL, 4)
             arco(wz, AZUL, 32, 4)
-            self._text(self.f_small, f"Medido: vx {vx:+.2f}  vy {vy:+.2f} m/s  wz {wz:+.2f} rad/s",
+            self._text(self.f_small, f"Medido: vx {vx:+.2f}  vy {vy:+.2f}  wz {wz:+.2f}",
                        AZUL, cx - rad, cy + rad + 40, 0, 0)
-        else:
-            self._text(self.f_small, "Medido: sin datos de odometría", AMBAR, cx - rad, cy + rad + 40, 0, 0)
-        self._text(self.f_small, "azul = medido   verde = ordenado   arco = giro", GRIS_OSC,
-                   cx - rad, cy - rad - 30, 0, 0)
+        if not scan_ok and not odom_ok:
+            self._text(self.f_small, "Sin datos del robot", AMBAR, cx - rad, cy + rad + 10, 0, 0)
 
         # paredes (tramos rectos) debajo de los puntos
         if scan_ok:

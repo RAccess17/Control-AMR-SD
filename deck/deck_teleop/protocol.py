@@ -4,7 +4,8 @@ import json
 import time
 import zlib
 
-INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose")
+INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose", "nav",
+            "goal_check_result", "goal_result")
 
 SCHEMA_V = 2
 
@@ -89,6 +90,19 @@ def apply(msg, link, now=None):
                         "origin": tuple(float(x) for x in msg["origin"][:3]),
                         "cells": cells, "zones": zones}
         except (KeyError, TypeError, ValueError, zlib.error):
+            pass
+    elif t == "nav":
+        try:
+            g = msg.get("goal")
+            link.nav = {"status": msg.get("status"),
+                        "goal": tuple(float(v) for v in g[:3]) if g else None,
+                        "path": [(float(p[0]), float(p[1])) for p in (msg.get("path") or [])],
+                        "remaining_m": msg.get("remaining_m"), "eta_s": msg.get("eta_s"),
+                        "owner": msg.get("owner"), "can_send": bool(msg.get("can_send")),
+                        "blocked_reason": msg.get("blocked_reason"),
+                        "clients": list(msg.get("clients") or [])}
+            link.nav_rx = now
+        except (TypeError, ValueError, IndexError):
             pass
     elif t == "pose":
         try:

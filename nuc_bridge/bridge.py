@@ -65,6 +65,30 @@ def is_zero(cmd):
 
 
 POSE_PERIOD_S = 0.2   # ROS-12: pose ≤ 5 Hz
+NAV_PERIOD_S = 0.5    # ROS-13: nav ≤ 2 Hz
+NAV_PATH_MAX = 60
+GOAL_STATUS = {0: None, 1: "ACCEPTED", 2: "EXECUTING", 3: "CANCELING", 4: "SUCCEEDED",
+               5: "CANCELED", 6: "ABORTED"}
+NAV_ACTIVE = ("ACCEPTED", "EXECUTING", "CANCELING")
+# ROS-14: clientes de navigate_to_pose que no cuentan como "otro cliente" (el propio puente e internos de Nav2)
+NAV_INTERNAL = {"deck_teleop_bridge", "bt_navigator", "waypoint_follower"}
+
+
+def nav_block_reason(clients):
+    """Texto para mostrar cuando hay otros clientes de Nav2 conectados."""
+    if any("optix" in c for c in clients):
+        return "Optix conectado"
+    if any("rviz" in c for c in clients):
+        return "RViz conectado"
+    return f"{clients[0]} conectado" if clients else None
+
+
+def decimate(points, max_n=NAV_PATH_MAX):
+    """Reduce una ruta a ≤ max_n puntos conservando el primero y el último."""
+    if len(points) <= max_n:
+        return list(points)
+    paso = (len(points) - 1) / (max_n - 1)
+    return [points[round(i * paso)] for i in range(max_n)]
 MAPS_DIR = "~/mapas"
 
 
@@ -226,6 +250,18 @@ class BridgeCore:
         self.battery_v = None
         self.battery_pct = None
         self.battery_level = None
+        self.nav_status = None       # ROS-13
+        self.nav_goal = None
+        self.nav_path = []
+        self.nav_remaining = None
+        self.nav_eta = None
+        self.nav_dirty = False
+        self.last_nav_tx = None
+        self.nav_available = False   # ROS-14
+        self.nav_clients = []
+        self.own_uuids = set()
+        self.own_active = False
+        self.foreign_active = False
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
@@ -246,7 +282,7 @@ class BridgeCore:
         if not isinstance(msg, dict) or msg.get("v") != SCHEMA_V:
             log(f"descartado (v desconocido): {str(line)[:80]!r}")
             return None
-        if msg.get("t") not in ("cmd", "estop", "arm"):
+        if msg.get("t") not in ("cmd", "estop", "arm", "goal_check", "goal_send", "goal_cancel"):
             log(f"descartado (t desconocido): {str(line)[:80]!r}")
             return None
         return msg
@@ -274,6 +310,8 @@ class BridgeCore:
                 actions += self.on_estop(bool(msg.get("active")))
             elif msg["t"] == "arm":
                 actions += self.on_arm()
+            elif msg["t"].startswith("goal_"):
+                actions += self.on_goal_msg(msg)
         if best is not None:
             actions += self.on_cmd(best, now)
         return actions
@@ -300,7 +338,9 @@ class BridgeCore:
             self.moving = False
             acts = [("publish", ZERO)]
             if not was:
-                acts.append(("call", "disarm"))
+                acts.append(("call", "disarm"))     # seguridad: desarma aunque la meta sea ajena
+            if self.own_active:
+                acts.append(("nav_cancel_own", None))  # solo cancela la meta propia (ROS-14)
             return acts
         self.estop = False        # liberar el e-stop no arma: hace falta `arm`
         return []
@@ -357,6 +397,94 @@ class BridgeCore:
         okp = ok and isinstance(fraction, (int, float)) and math.isfinite(fraction)
         self.battery_pct = int(round(max(0.0, min(1.0, fraction)) * 100)) if okp else None
 
+    # ------------------------------------------------------------ meta de Nav2 (ROS-13)
+    def on_plan(self, poses):
+        """poses: [(x, y, yaw), …] de /plan (marco map)."""
+        self.nav_path = [[round(x, 2), round(y, 2)] for x, y, _ in decimate(poses)]
+        self.nav_goal = [round(v, 3) for v in poses[-1]] if poses else None
+        self.nav_dirty = True
+
+    def on_nav_status(self, code):
+        st = GOAL_STATUS.get(int(code))
+        if st != self.nav_status:
+            self.nav_status = st
+            if st not in NAV_ACTIVE:
+                self.nav_remaining = self.nav_eta = None
+            self.nav_dirty = True
+
+    def on_nav_statuses(self, entries):
+        """entries: [(uuid_bytes, código, (sec, nsec)), …] de /navigate_to_pose/_action/status."""
+        if not entries:
+            return
+        ult = max(entries, key=lambda e: e[2])
+        self.on_nav_status(ult[1])
+        activos = [e for e in entries if GOAL_STATUS.get(int(e[1])) in NAV_ACTIVE]
+        own = any(e[0] in self.own_uuids for e in activos)
+        foreign = any(e[0] not in self.own_uuids for e in activos)
+        if (own, foreign) != (self.own_active, self.foreign_active):
+            self.own_active, self.foreign_active = own, foreign
+            self.nav_dirty = True
+
+    def set_nav_clients(self, names, available):
+        names = sorted(n for n in names if n not in NAV_INTERNAL)
+        if names != self.nav_clients or bool(available) != self.nav_available:
+            self.nav_clients, self.nav_available = names, bool(available)
+            self.nav_dirty = True
+
+    def can_send(self):
+        """(puede, motivo): la Deck solo manda metas si nadie más está usando Nav2 (ADR-0006)."""
+        if not self.nav_available:
+            return False, "Nav2 no disponible (¿corre navegacion.launch.py?)"
+        if self.nav_clients:
+            return False, nav_block_reason(self.nav_clients)
+        if self.foreign_active:
+            return False, "meta de otro cliente en curso"
+        return True, None
+
+    def on_goal_msg(self, msg):
+        t, gid = msg["t"], msg.get("id")
+        if t == "goal_cancel":
+            return [("nav_cancel_own", None)] if self.own_active else []
+        res_t = "goal_check_result" if t == "goal_check" else "goal_result"
+        try:
+            x, y, yaw = (float(msg[k]) for k in ("x", "y", "yaw"))
+            if not all(math.isfinite(v) for v in (x, y, yaw)):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return [("send", self._goal_reply(res_t, gid, False, "coordenadas inválidas"))]
+        ok, motivo = self.can_send()
+        if not ok:
+            return [("send", self._goal_reply(res_t, gid, False, motivo))]
+        return [("nav_check" if t == "goal_check" else "nav_send", {"id": gid, "x": x, "y": y, "yaw": yaw})]
+
+    @staticmethod
+    def _goal_reply(t, gid, ok, reason, path_m=None):
+        if t == "goal_check_result":
+            return {"v": SCHEMA_V, "t": t, "id": gid, "ok": ok, "reason": reason, "path_m": path_m}
+        return {"v": SCHEMA_V, "t": t, "id": gid, "accepted": ok, "reason": reason}
+
+    def on_nav_feedback(self, remaining_m, eta_s):
+        self.nav_remaining = round(float(remaining_m), 2) if math.isfinite(remaining_m) else None
+        self.nav_eta = int(round(eta_s)) if math.isfinite(eta_s) else None
+        self.nav_dirty = True
+
+    def nav_tick(self, now):
+        if not self.telemetry or (not self.nav_available and not self.nav_clients
+                                  and self.nav_status is None and self.nav_goal is None):
+            return []
+        activo = self.nav_status in NAV_ACTIVE
+        vencido = self.last_nav_tx is None or now - self.last_nav_tx >= NAV_PERIOD_S
+        if not vencido or not (self.nav_dirty or activo):
+            return []
+        self.last_nav_tx = now
+        self.nav_dirty = False
+        puede, motivo = self.can_send()
+        owner = "deck" if self.own_active else "other" if self.foreign_active else None
+        return [("send", {"v": SCHEMA_V, "t": "nav", "status": self.nav_status, "goal": self.nav_goal,
+                          "path": self.nav_path, "remaining_m": self.nav_remaining,
+                          "eta_s": self.nav_eta, "owner": owner, "can_send": puede,
+                          "blocked_reason": motivo, "clients": self.nav_clients})]
+
     def on_pose(self, x, y, yaw, frame, now):
         if not self.telemetry or (self.last_pose_tx is not None
                                   and now - self.last_pose_tx < POSE_PERIOD_S):
@@ -385,7 +513,10 @@ class BridgeCore:
     def on_eof(self):
         """ROS-04: el que llama publica cero durante EOF_ZERO_S y termina."""
         self.moving = False
-        return [("publish", ZERO)]
+        acts = [("publish", ZERO)]
+        if self.own_active:
+            acts.append(("nav_cancel_own", None))
+        return acts
 
 
 # ============================================================ ROS-10: una sola sesión
@@ -510,6 +641,8 @@ def main(argv=None):
 
     # ---- telemetría de solo lectura (ROS-11)
     laser_tf = [LASER_DEFAULT]
+    nav_ok, nav_cli, path_cli = False, None, None     # ROS-14 (se llenan si hay nav2_msgs)
+    own_handle = [None]
     if core.telemetry:
         from nav_msgs.msg import Odometry
         from rclpy.qos import qos_profile_sensor_data
@@ -542,6 +675,47 @@ def main(argv=None):
             core.battery_level = m.data
 
         node.create_subscription(BatteryState, "/tlaloc/battery", on_bat, 10)
+
+        # ROS-13: meta de Nav2 (solo lectura; paquetes opcionales)
+        from nav_msgs.msg import Path
+
+        def yaw_q(q):
+            return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+        def on_plan(m):
+            with lock:
+                core.on_plan([(p.pose.position.x, p.pose.position.y, yaw_q(p.pose.orientation))
+                              for p in m.poses])
+
+        node.create_subscription(Path, "/plan", on_plan, 10)
+        try:
+            from action_msgs.msg import GoalStatusArray
+            from nav2_msgs.action import NavigateToPose
+
+            def on_status(m):
+                with lock:
+                    core.on_nav_statuses([(bytes(s_.goal_info.goal_id.uuid), s_.status,
+                                           (s_.goal_info.stamp.sec, s_.goal_info.stamp.nanosec))
+                                          for s_ in m.status_list])
+
+            def on_feedback(m):
+                fb = m.feedback
+                eta = fb.estimated_time_remaining
+                with lock:
+                    core.on_nav_feedback(fb.distance_remaining, eta.sec + eta.nanosec * 1e-9)
+
+            node.create_subscription(GoalStatusArray, "/navigate_to_pose/_action/status", on_status, 10)
+            node.create_subscription(NavigateToPose.Impl.FeedbackMessage,
+                                     "/navigate_to_pose/_action/feedback", on_feedback, 10)
+            # ROS-14: clientes de acción para verificar ruta y mandar metas propias
+            from geometry_msgs.msg import PoseStamped
+            from nav2_msgs.action import ComputePathToPose
+            from rclpy.action import ActionClient
+            nav_cli = ActionClient(node, NavigateToPose, "navigate_to_pose")
+            path_cli = ActionClient(node, ComputePathToPose, "compute_path_to_pose")
+            nav_ok = True
+        except ImportError:
+            log("nav2_msgs/action_msgs no disponibles: sin estado de la meta (ROS-13/14)")
         node.create_subscription(String, "/tlaloc/battery_level", on_bat_level, 10)
     node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
 
@@ -589,6 +763,76 @@ def main(argv=None):
                 log(f"disarm: {res.message}")
         fut.add_done_callback(done)
 
+    # ---- ROS-14: metas propias en Nav2
+    def pose_stamped(x, y, yaw):
+        ps = PoseStamped()
+        ps.header.frame_id = "map"
+        ps.header.stamp = node.get_clock().now().to_msg()
+        ps.pose.position.x, ps.pose.position.y = x, y
+        ps.pose.orientation.z, ps.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        return ps
+
+    def reply(t, gid, ok, reason, path_m=None):
+        send(BridgeCore._goal_reply(t, gid, ok, reason, path_m))
+
+    def nav_check(g):
+        if not nav_ok or not path_cli.server_is_ready():
+            return reply("goal_check_result", g["id"], False, "planificador de Nav2 no disponible")
+        goal = ComputePathToPose.Goal()
+        goal.goal = pose_stamped(g["x"], g["y"], g["yaw"])
+        goal.use_start = False                       # desde donde está el robot; no lo mueve
+
+        def aceptada(fut):
+            h = fut.result()
+            if h is None or not h.accepted:
+                return reply("goal_check_result", g["id"], False, "el planificador rechazó la consulta")
+
+            def resultado(fr):
+                r = fr.result()
+                path = r.result.path.poses if r is not None else []
+                if not path:
+                    msg = getattr(r.result, "error_msg", "") if r is not None else ""
+                    return reply("goal_check_result", g["id"], False, f"sin ruta posible {msg}".strip())
+                largo = sum(math.hypot(b.pose.position.x - a.pose.position.x,
+                                       b.pose.position.y - a.pose.position.y) for a, b in zip(path, path[1:]))
+                reply("goal_check_result", g["id"], True, None, round(largo, 2))
+            h.get_result_async().add_done_callback(resultado)
+        path_cli.send_goal_async(goal).add_done_callback(aceptada)
+
+    def nav_send(g):
+        ok, motivo = core.can_send()                 # se vuelve a comprobar justo antes de enviar
+        if not ok or not nav_ok or not nav_cli.server_is_ready():
+            return reply("goal_result", g["id"], False, motivo or "Nav2 no disponible")
+        goal = NavigateToPose.Goal()
+        goal.pose = pose_stamped(g["x"], g["y"], g["yaw"])
+
+        def aceptada(fut):
+            h = fut.result()
+            if h is None or not h.accepted:
+                return reply("goal_result", g["id"], False, "Nav2 rechazó la meta")
+            own_handle[0] = h
+            with lock:
+                core.own_uuids.add(bytes(h.goal_id.uuid))
+            log(f"meta propia enviada: x={g['x']:.2f} y={g['y']:.2f}")
+            reply("goal_result", g["id"], True, None)
+        nav_cli.send_goal_async(goal).add_done_callback(aceptada)
+
+    def nav_cancel_own():
+        if own_handle[0] is not None:
+            own_handle[0].cancel_goal_async()
+            log("meta propia cancelada")
+            own_handle[0] = None
+
+    def scan_nav_clients():
+        if not nav_ok:
+            return
+        try:
+            infos = node.get_subscriptions_info_by_topic("/navigate_to_pose/_action/status")
+            nombres = [i.node_name for i in infos]
+        except Exception:
+            nombres = []
+        core.set_nav_clients(nombres, nav_cli.server_is_ready())
+
     def run(actions):
         for kind, val in actions:
             if kind == "publish":
@@ -597,6 +841,12 @@ def main(argv=None):
                 call(val)
             elif kind == "send":
                 send(val)
+            elif kind == "nav_check":
+                nav_check(val)
+            elif kind == "nav_send":
+                nav_send(val)
+            elif kind == "nav_cancel_own":
+                nav_cancel_own()
 
     # stdin en un hilo: el lazo principal nunca se bloquea
     lines = queue.Queue()
@@ -642,6 +892,7 @@ def main(argv=None):
         log("TF base_link->laser (%s): x=%.3f y=%.3f yaw=%.1f°"
             % (fuente, laser_tf[0][0], laser_tf[0][1], math.degrees(laser_tf[0][2])))
     core.other_publishers = count_others()
+    scan_nav_clients()                     # ROS-14: saber desde el inicio si se pueden mandar metas
     run(core.ready())
 
     # ROS-12: mapa del equipo (solo lectura), una vez por sesión
@@ -680,6 +931,8 @@ def main(argv=None):
             now = time.monotonic()
             if now - last_count >= 1.0:
                 core.other_publishers = count_others()
+                with lock:
+                    scan_nav_clients()
                 last_count = now
             batch = []
             while True:
@@ -691,6 +944,7 @@ def main(argv=None):
                 if batch:
                     run(core.process_lines(batch, now))
                 run(core.tick(now))
+                run(core.nav_tick(now))
                 if core.telemetry and (core.last_pose_tx is None
                                        or now - core.last_pose_tx >= POSE_PERIOD_S):
                     pa = pose_actual()
@@ -705,7 +959,14 @@ def main(argv=None):
     except Exception as e:      # cualquier fallo inesperado termina igual: en cero
         log(f"error: {e!r}")
     finally:
-        # ROS-04: siempre terminar publicando cero durante EOF_ZERO_S
+        # ROS-04: siempre terminar publicando cero durante EOF_ZERO_S (y cancelar la meta propia)
+        if core.own_active:
+            try:
+                nav_cancel_own()
+                for _ in range(5):
+                    rclpy.spin_once(node, timeout_sec=0.02)
+            except Exception:
+                pass
         core.on_eof()
         t_end = time.monotonic() + EOF_ZERO_S
         while time.monotonic() < t_end:

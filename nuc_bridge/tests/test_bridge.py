@@ -291,3 +291,80 @@ def test_bateria_en_state_y_pose_limitada():
     assert sends(c.on_pose(1.0, 2.0, 0.5, "odom", 0.0), "pose")[0]["frame"] == "odom"
     assert c.on_pose(1.0, 2.0, 0.5, "odom", 0.1) == []
     assert BridgeCore(telemetry=False).on_pose(0, 0, 0, "map", 0.0) == []
+
+
+# ---------------------------------------------------------------- ROS-13 meta de Nav2
+def test_nav_meta_ruta_y_estado():
+    from bridge import decimate
+    assert decimate(list(range(200)), 60)[0] == 0 and decimate(list(range(200)), 60)[-1] == 199
+    assert len(decimate(list(range(200)), 60)) == 60
+    c = BridgeCore()
+    assert c.nav_tick(0.0) == []                                   # sin Nav2: nada
+    c.on_plan([(0.0, 0.0, 0.0), (1.0, 0.5, 0.0), (2.0, -0.8, 1.57)])
+    c.on_nav_status(2)
+    c.on_nav_feedback(2.3, 14.2)
+    m = sends(c.nav_tick(0.0), "nav")[0]
+    assert m["status"] == "EXECUTING" and m["goal"] == [2.0, -0.8, 1.57]
+    assert m["path"][-1] == [2.0, -0.8] and m["remaining_m"] == 2.3 and m["eta_s"] == 14
+    assert c.nav_tick(0.2) == []                                   # ≤ 2 Hz
+    assert len(sends(c.nav_tick(0.6), "nav")) == 1                 # activa: sigue enviando
+    c.on_nav_status(4)                                             # llegó
+    m = sends(c.nav_tick(1.2), "nav")[0]
+    assert m["status"] == "SUCCEEDED" and m["remaining_m"] is None
+    assert c.nav_tick(2.0) == []                                   # terminada y sin cambios: silencio
+
+
+# ---------------------------------------------------------------- ROS-14 metas desde la Deck
+def _goal(t, gid=1, **kw):
+    m = {"v": 2, "t": t, "id": gid, "x": 4.6, "y": 2.2, "yaw": 1.57}
+    m.update(kw)
+    return json.dumps(m)
+
+
+def test_can_send_prioridad_del_equipo():
+    c = BridgeCore()
+    assert c.can_send()[0] is False                                    # Nav2 no disponible
+    c.set_nav_clients(["deck_teleop_bridge", "bt_navigator"], True)    # internos no cuentan
+    assert c.can_send() == (True, None)
+    c.set_nav_clients(["optix_bridge", "deck_teleop_bridge"], True)
+    assert c.can_send() == (False, "Optix conectado")
+    c.set_nav_clients(["rviz_navigation_dialog_action_client"], True)
+    assert c.can_send() == (False, "RViz conectado")
+    c.set_nav_clients([], True)
+    c.on_nav_statuses([(b"ajena", 2, (10, 0))])                        # meta ajena en curso
+    assert c.can_send() == (False, "meta de otro cliente en curso")
+    c.on_nav_statuses([(b"ajena", 4, (10, 0))])                        # terminó
+    assert c.can_send() == (True, None)
+
+
+def test_goal_msgs_bloqueados_y_permitidos():
+    c = BridgeCore()
+    c.set_nav_clients(["optix_bridge"], True)
+    r = sends(c.process_lines([_goal("goal_send")], 0.0), "goal_result")[0]
+    assert r == {"v": 2, "t": "goal_result", "id": 1, "accepted": False, "reason": "Optix conectado"}
+    r = sends(c.process_lines([_goal("goal_check", 2)], 0.0), "goal_check_result")[0]
+    assert r["ok"] is False and r["id"] == 2
+    c.set_nav_clients([], True)
+    a = c.process_lines([_goal("goal_check", 3)], 0.0)
+    assert a == [("nav_check", {"id": 3, "x": 4.6, "y": 2.2, "yaw": 1.57})]
+    a = c.process_lines([_goal("goal_send", 4)], 0.0)
+    assert a[0][0] == "nav_send"
+    malo = sends(c.process_lines([_goal("goal_send", 5, x="nada")], 0.0), "goal_result")[0]
+    assert malo["accepted"] is False and malo["reason"] == "coordenadas inválidas"
+
+
+def test_solo_cancela_metas_propias():
+    c = armed_core()
+    c.set_nav_clients([], True)
+    c.on_nav_statuses([(b"ajena", 2, (1, 0))])
+    assert c.process_lines([json.dumps({"v": 2, "t": "goal_cancel", "id": 1})], 0.0) == []
+    a = c.process_lines([estop(True)], 0.1)
+    assert ("call", "disarm") in a and ("nav_cancel_own", None) not in a   # paro: desarma, no cancela ajena
+    c2 = armed_core()
+    c2.set_nav_clients([], True)
+    c2.own_uuids.add(b"mia")
+    c2.on_nav_statuses([(b"mia", 2, (1, 0))])
+    assert c2.process_lines([json.dumps({"v": 2, "t": "goal_cancel", "id": 1})], 0.0) == [("nav_cancel_own", None)]
+    assert ("nav_cancel_own", None) in c2.on_eof()
+    n = sends(c2.nav_tick(0.0), "nav")[0]
+    assert n["owner"] == "deck" and n["can_send"] is True

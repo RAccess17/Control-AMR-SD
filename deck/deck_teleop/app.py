@@ -15,6 +15,7 @@ import time
 from . import protocol
 from .config import load
 from .controller import Controller
+from .goals import GoalPlanner
 from .models import LinkStatus
 from .sysinfo import deck_battery
 
@@ -104,22 +105,72 @@ def main(argv=None):
 
     tel, tel_log = {}, [time.monotonic()]
     y_prev = False
+    a_prev = x_prev = False
+    planner = GoalPlanner()
+    if ui:
+        ui.planner = planner
+    toque = [False]               # dedo/mouse presionado sobre el mapa
     deck_bat_t = [-1e9]
     running = True
     try:
         while running:
             now = time.monotonic()
             dt, prev = now - prev, now
+            nav = link.nav or {}
+            puede, motivo = bool(nav.get("can_send")), nav.get("blocked_reason") or "Nav2 no disponible"
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT or (ui and ui.wants_exit(ev)):
                     running = False
+                    continue
                 src.handle_event(ev)
+                if ui and ui.handle_tutorial(ev):
+                    continue                  # el toque fue para el botón (i) o el tutorial
+                # ADR-0006 B: elegir destino tocando el mapa completo (solo dedo o mouse real)
+                if not ui or ui.view != "mapa" or link.map is None:
+                    continue
+                if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP) \
+                        and getattr(ev, "touch", False):
+                    continue                  # SDL duplica los toques como mouse: usar solo FINGER*
+                pos = None
+                if ev.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+                    pos = (ev.x * ui.w, ev.y * ui.h)
+                elif ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+                    pos = ev.pos
+                mundo = ui.screen_to_world(*pos) if pos else None
+                if ev.type in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN) and mundo:
+                    toque[0] = True
+                    planner.touch_down(*mundo, puede, motivo, now)
+                elif ev.type in (pygame.FINGERMOTION, pygame.MOUSEMOTION) and toque[0] and mundo:
+                    planner.touch_move(*mundo)
+                elif ev.type in (pygame.FINGERUP, pygame.MOUSEBUTTONUP) and toque[0]:
+                    toque[0] = False
+                    fin = mundo or (planner.candidate[:2] if planner.candidate else None)
+                    if fin:
+                        pose = link.pose[:3] if link.pose else None
+                        out = planner.touch_up(*fin, link.map, pose, now)
+                        if out:
+                            transport.send(out)
             gp = src.read(now)
 
             # batería de la propia Deck (cada 10 s)
             if ui and now - deck_bat_t[0] >= 10.0:
                 deck_bat_t[0] = now
                 ui.deck_battery = deck_battery()
+
+            # A confirma y X cancela (ventana de destino); X con View es la salida, no cuenta
+            a_down, x_down = gp.pressed("a"), gp.pressed("x") and not gp.pressed("back")
+            if a_down and not a_prev:
+                out = planner.confirm(now)
+                if out:
+                    transport.send(out)
+            if x_down and not x_prev and ui and ui.tutorial_page is not None:
+                ui.tutorial_page = None       # X cierra el tutorial (no cancela nada más)
+            elif x_down and not x_prev:
+                out = planner.cancel(bool(link.nav and link.nav.get("owner") == "deck"), now)
+                if out:
+                    transport.send(out)
+            a_prev, x_prev = a_down, x_down
+            planner.tick(now)
 
             # Y: alternar radar / mapa (flanco de subida)
             y_down = gp.pressed("y")
@@ -146,6 +197,11 @@ def main(argv=None):
                 for m in transport.receive():
                     protocol.apply(m, link)
                     tel[m["t"]] = tel.get(m["t"], 0) + 1
+                    if m["t"] == "goal_check_result":
+                        planner.on_check_result(m, now)
+                    elif m["t"] == "goal_result":
+                        planner.on_goal_result(m, now)
+                        log(f"goal_result: {m.get('accepted')} {m.get('reason')}")
                     if m["t"] == "arm_result":
                         log(f"arm_result: {m.get('success')} {m.get('message')}")
                 if now - tel_log[0] >= 30.0:         # diagnóstico de telemetría cada 30 s

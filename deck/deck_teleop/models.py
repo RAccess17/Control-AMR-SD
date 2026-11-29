@@ -55,3 +55,6 @@ class LinkStatus:
     battery_v: float | None = None
     battery_pct: int | None = None
     battery_level: str | None = None
+    # ICD v1.5: meta de Nav2 (solo lectura)
+    nav: dict | None = None            # status, goal (x, y, yaw), path [(x, y)], remaining_m, eta_s
+    nav_rx: float | None = None

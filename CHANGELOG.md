@@ -2,6 +2,9 @@
 
 ## [No publicado]
 ### Añadido
+- **Meta de Nav2 en la Deck (ICD v1.5, ROS-13, ADR-0006 parte A):** el puente lee la ruta (`/plan`) y el estado/feedback de `navigate_to_pose` (solo lectura) y la Deck dibuja la ruta y la meta en el minimapa y en el mapa completo, con estado, distancia y tiempo restantes.
+- **Enviar metas a Nav2 desde la Deck (ADR-0006 parte B, ICD v1.6, ROS-14):** en el mapa completo se toca el destino (arrastrar fija el rumbo); validación en la Deck (dentro del mapa, huella libre de 0.41 m) y en la NUC (`compute_path_to_pose`, sin mover el robot); ventana de confirmación (A confirma, X cancela, 15 s). **La Deck nunca interrumpe a otro cliente** (Optix, RViz…) ni cancela metas ajenas; el paro B sigue desarmando el gate. X cancela la meta propia; también se cancela al cerrar la sesión.
+- `tools/nav2_falso.py` (con `--optix`) y `tools/prueba_metas.py`: pruebas del envío de metas sin robot en el dominio 99.
 - El robot se dibuja en el mapa como la **silueta del AMR a escala**, con las medidas del URDF del equipo (chasis 0.57 × 0.335 m, segundo piso, 4 ruedas mecanum, LiDAR y flecha del frente), como lo muestra RViz visto desde arriba.
 - **Mapa y batería en la Deck (ICD v1.4, ROS-12):** el puente envía el mapa guardado por el equipo (`~/mapas/*.yaml` + `.pgm`, el más reciente; solo lectura; ~2.5 KB comprimido) con sus zonas, la pose del robot (TF `map → base_link` o, si no hay localización, `odom → base_link`) y la batería (`/tlaloc/battery`, `/tlaloc/battery_level`) en `state`. La Deck muestra un **minimapa** junto al radar (zonas y robot) y, con **Y**, el mapa a pantalla completa (toggle; también con el LiDAR proyectado). Arriba se ven la batería del AMR y la de la propia Deck (`/sys/class/power_supply`).
 - Iconos en el escritorio de la Deck (`deck/launcher/`): «Teleop AMR» y «Teleop AMR (prueba, dominio 99)», con `lanzar.sh` (registro en `~/.local/state/deck-teleop/`) e `instalar.sh`.
@@ -33,6 +36,10 @@
 - ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
 
 ### Cambiado
+- La barra de estado es **igual en la vista normal y en el mapa** (misma fuente y posición; se reduce sola si no cabe). Cuando Nav2 u otro programa controla el robot ya no pide «mantén LB»: dice «Navegando (Nav2)» o «Sticks bloqueados». El paro sigue teniendo prioridad.
+- Botón **(i)** junto a «Salir» con un tutorial de 4 páginas (controles, pantalla, mapa y destinos, seguridad); tocar avanza, tocar a la izquierda retrocede, (i) o X cierran.
+- Textos de la pantalla recortados para que no se salgan de su sección (Conexión en tres líneas cortas, sin «puente listo», sin la leyenda de colores del radar —ahora en el tutorial— y un solo «Sin datos del robot»).
+- Pantalla de la Deck en **secciones** (Conexión, Velocidad ordenada, Mapa y Radar) con barra superior (estado y baterías) y ayuda abajo; el aviso de otro publicador dice «Nav2 activo» cuando corresponde.
 - Pantalla en negro por inactividad: de 30 s a 120 s (`ui.idle_blank_s`).
 - La pantalla avisa «Gate: FAULT → pulsa Start».
 - **ICD v1.0 aprobado** por el equipo de la NUC; archivo renombrado de `interfaz-mqtt.md` a `docs/interfaz-teleop.md`. Fase 0 cerrada.
