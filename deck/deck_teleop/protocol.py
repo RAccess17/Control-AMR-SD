@@ -1,8 +1,10 @@
 """Mensajes del ICD v1.0 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
+import base64
 import json
 import time
+import zlib
 
-INCOMING = ("ready", "arm_result", "state", "odom", "scan")
+INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose")
 
 SCHEMA_V = 2
 
@@ -65,10 +67,33 @@ def apply(msg, link, now=None):
         link.watchdog = bool(msg.get("watchdog"))
         if msg.get("session_armed") is False:
             link.armed = False
+        link.battery_v = msg.get("battery_v")
+        link.battery_pct = msg.get("battery_pct")
+        link.battery_level = msg.get("battery_level")
     elif t == "odom":
         try:
             link.odom = (float(msg["vx"]), float(msg["vy"]), float(msg["wz"]))
             link.odom_rx = now
+        except (KeyError, TypeError, ValueError):
+            pass
+    elif t == "map":
+        try:
+            w, h = int(msg["width"]), int(msg["height"])
+            cells = zlib.decompress(base64.b64decode(msg["cells"]))
+            if len(cells) != w * h:
+                raise ValueError("tamaño")
+            zones = {str(k): tuple(float(x) for x in v[:3])
+                     for k, v in (msg.get("zones") or {}).items()}
+            link.map = {"name": str(msg.get("name", "")), "width": w, "height": h,
+                        "resolution": float(msg["resolution"]),
+                        "origin": tuple(float(x) for x in msg["origin"][:3]),
+                        "cells": cells, "zones": zones}
+        except (KeyError, TypeError, ValueError, zlib.error):
+            pass
+    elif t == "pose":
+        try:
+            link.pose = (float(msg["x"]), float(msg["y"]), float(msg["yaw"]), str(msg["frame"]))
+            link.pose_rx = now
         except (KeyError, TypeError, ValueError):
             pass
     elif t == "scan":

@@ -13,6 +13,8 @@ Estructura: `BridgeCore` es lógica pura (sin ROS, probada con pytest); `main()`
 Dependencias: solo Python estándar + rclpy, geometry_msgs, std_msgs, std_srvs (ROS-07).
 """
 import argparse
+import base64
+import glob
 import json
 import math
 import os
@@ -21,6 +23,7 @@ import signal
 import sys
 import threading
 import time
+import zlib
 
 SCHEMA_V = 2
 MAX_LINEAR = 0.35     # m/s, techo bajo los 0.40 del gate (ADR-0003)
@@ -59,6 +62,114 @@ def saturate(msg):
 
 def is_zero(cmd):
     return all(abs(c) <= 1e-9 for c in cmd)
+
+
+POSE_PERIOD_S = 0.2   # ROS-12: pose ≤ 5 Hz
+MAPS_DIR = "~/mapas"
+
+
+# ============================================================ ROS-12: mapa (solo lectura)
+def parse_simple_yaml(text):
+    """YAML plano de map_saver (`clave: valor`, listas `[a, b, c]`). Sin dependencias."""
+    out = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if ":" not in line:
+            continue
+        k, v = (x.strip() for x in line.split(":", 1))
+        if v.startswith("[") and v.endswith("]"):
+            out[k] = [float(x) for x in v[1:-1].split(",") if x.strip()]
+        else:
+            try:
+                out[k] = float(v) if any(c in v for c in ".e") or v.lstrip("-").isdigit() else v
+            except ValueError:
+                out[k] = v
+    return out
+
+
+def parse_pgm(data):
+    """PGM binario (P5) → (ancho, alto, maxval, bytes). Admite comentarios en la cabecera."""
+    if data[:2] != b"P5":
+        raise ValueError("no es PGM P5")
+    campos, i = [], 2
+    while len(campos) < 3:
+        while data[i:i + 1].isspace():
+            i += 1
+        if data[i:i + 1] == b"#":
+            while data[i:i + 1] not in (b"\n", b""):
+                i += 1
+            continue
+        j = i
+        while not data[j:j + 1].isspace():
+            j += 1
+        campos.append(int(data[i:j]))
+        i = j
+    w, h, maxval = campos
+    i += 1                               # un solo espacio en blanco tras maxval
+    px = data[i:i + w * h]
+    if len(px) != w * h or maxval > 255:
+        raise ValueError("PGM incompleto o de 16 bits")
+    return w, h, maxval, px
+
+
+def classify_cells(px, maxval, negate, occ, free):
+    """Píxeles → 0 libre / 100 ocupado / 255 desconocido (misma regla que map_server)."""
+    out = bytearray(len(px))
+    for i, v in enumerate(px):
+        p = v / maxval if negate else (maxval - v) / maxval
+        out[i] = 100 if p > occ else 0 if p < free else 255
+    return bytes(out)
+
+
+def load_map(yaml_path):
+    """Lee un mapa de map_saver. Devuelve dict con las celdas con fila 0 = abajo (ROS)."""
+    yaml_path = os.path.expanduser(yaml_path)
+    with open(yaml_path) as f:
+        meta = parse_simple_yaml(f.read())
+    img = os.path.join(os.path.dirname(yaml_path), str(meta["image"]))
+    with open(img, "rb") as f:
+        w, h, maxval, px = parse_pgm(f.read())
+    cells = classify_cells(px, maxval, int(meta.get("negate", 0)),
+                           float(meta.get("occupied_thresh", 0.65)), float(meta.get("free_thresh", 0.196)))
+    # el PGM va de arriba hacia abajo; ROS (y el ICD) usan fila 0 = abajo
+    cells = b"".join(cells[r * w:(r + 1) * w] for r in range(h - 1, -1, -1))
+    return {"name": os.path.splitext(os.path.basename(yaml_path))[0], "width": w, "height": h,
+            "resolution": float(meta["resolution"]), "origin": list(meta.get("origin", [0, 0, 0]))[:3],
+            "cells": cells}
+
+
+def load_zones(path):
+    """Zonas con coordenadas de zonas.yaml del equipo (solo lectura). {} si no hay o falla."""
+    try:
+        import yaml
+        with open(os.path.expanduser(path)) as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+    out = {}
+    for name, z in (data.get("zonas") or {}).items():
+        if isinstance(z, dict) and all(isinstance(z.get(k), (int, float)) for k in ("x", "y")):
+            out[str(name)] = [float(z["x"]), float(z["y"]), float(z.get("yaw_deg") or 0.0)]
+    return out
+
+
+def find_default_map(maps_dir=MAPS_DIR):
+    """El .yaml de mapa (con `image:`) modificado más recientemente, o None."""
+    cands = []
+    for p in glob.glob(os.path.join(os.path.expanduser(maps_dir), "*.yaml")):
+        try:
+            with open(p) as f:
+                if "image:" in f.read():
+                    cands.append((os.path.getmtime(p), p))
+        except OSError:
+            pass
+    return max(cands)[1] if cands else None
+
+
+def map_message(m, zones):
+    return {"v": SCHEMA_V, "t": "map", "name": m["name"], "width": m["width"], "height": m["height"],
+            "resolution": m["resolution"], "origin": m["origin"],
+            "cells": base64.b64encode(zlib.compress(m["cells"], 9)).decode("ascii"), "zones": zones}
 
 
 def reduce_scan(angle_min, angle_inc, ranges, range_min, range_max, tf=LASER_DEFAULT,
@@ -111,6 +222,10 @@ class BridgeCore:
         self.telemetry = telemetry
         self.last_odom_tx = None
         self.last_scan_tx = None
+        self.last_pose_tx = None
+        self.battery_v = None
+        self.battery_pct = None
+        self.battery_level = None
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
@@ -232,7 +347,23 @@ class BridgeCore:
         return {"v": SCHEMA_V, "t": "state", "last_seq": self.last_seq, "estop": self.estop,
                 "watchdog": self.watchdog_fired, "dropped": self.dropped,
                 "gate_state": self.gate_state, "motion_enabled": self.motion_enabled,
-                "other_publishers": self.other_publishers, "session_armed": self.session_armed}
+                "other_publishers": self.other_publishers, "session_armed": self.session_armed,
+                "battery_v": self.battery_v, "battery_pct": self.battery_pct,
+                "battery_level": self.battery_level}
+
+    def on_battery(self, voltage, fraction):
+        ok = isinstance(voltage, (int, float)) and math.isfinite(voltage) and voltage > 0
+        self.battery_v = round(float(voltage), 2) if ok else None
+        okp = ok and isinstance(fraction, (int, float)) and math.isfinite(fraction)
+        self.battery_pct = int(round(max(0.0, min(1.0, fraction)) * 100)) if okp else None
+
+    def on_pose(self, x, y, yaw, frame, now):
+        if not self.telemetry or (self.last_pose_tx is not None
+                                  and now - self.last_pose_tx < POSE_PERIOD_S):
+            return []
+        self.last_pose_tx = now
+        return [("send", {"v": SCHEMA_V, "t": "pose", "x": round(x, 3), "y": round(y, 3),
+                          "yaw": round(yaw, 3), "frame": frame})]
 
     # ------------------------------------------------------------ telemetría (ROS-11)
     def on_odom(self, vx, vy, wz, now):
@@ -342,6 +473,8 @@ def main(argv=None):
     ap.add_argument("--no-telemetry", action="store_true", help="no enviar odom/scan (ROS-11)")
     ap.add_argument("--odom-topic", default="/odom")
     ap.add_argument("--scan-topic", default="/scan")
+    ap.add_argument("--map", default=None, help="yaml del mapa (por defecto el más reciente de ~/mapas)")
+    ap.add_argument("--zones", default=MAPS_DIR + "/zonas.yaml")
     args = ap.parse_args(argv)
 
     close_stale_bridges()      # ROS-10, antes de crear el publicador
@@ -398,6 +531,18 @@ def main(argv=None):
 
         node.create_subscription(Odometry, args.odom_topic, on_odom, 10)
         node.create_subscription(LaserScan, args.scan_topic, on_scan, qos_profile_sensor_data)
+
+        # ROS-12: batería (solo lectura)
+        from sensor_msgs.msg import BatteryState
+
+        def on_bat(m):
+            core.on_battery(m.voltage, m.percentage)
+
+        def on_bat_level(m):
+            core.battery_level = m.data
+
+        node.create_subscription(BatteryState, "/tlaloc/battery", on_bat, 10)
+        node.create_subscription(String, "/tlaloc/battery_level", on_bat_level, 10)
     node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
 
     # Se cerró la sesión (stdout roto, SIGHUP/SIGTERM): hay que publicar cero y salir.
@@ -498,6 +643,33 @@ def main(argv=None):
             % (fuente, laser_tf[0][0], laser_tf[0][1], math.degrees(laser_tf[0][2])))
     core.other_publishers = count_others()
     run(core.ready())
+
+    # ROS-12: mapa del equipo (solo lectura), una vez por sesión
+    if core.telemetry:
+        ruta = args.map or find_default_map()
+        if ruta:
+            try:
+                mapa = load_map(ruta)
+                run([("send", map_message(mapa, load_zones(args.zones)))])
+                log(f"mapa enviado: {mapa['name']} {mapa['width']}x{mapa['height']} @ {mapa['resolution']} m")
+            except Exception as e:
+                log(f"no se pudo leer el mapa {ruta}: {e!r}")
+        else:
+            log("sin mapa en ~/mapas")
+
+    def pose_actual():
+        """(x, y, yaw, frame) desde la TF map→base_link o, si no hay, odom→base_link."""
+        if not tf_buf:
+            return None
+        for frame in ("map", "odom"):
+            try:
+                tr = tf_buf.lookup_transform(frame, "base_link", RosTime()).transform
+            except Exception:
+                continue
+            q = tr.rotation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            return tr.translation.x, tr.translation.y, yaw, frame
+        return None
     log(f"listo: topic={args.topic} dominio={domain} otros_publicadores={core.other_publishers}")
 
     period = 1.0 / args.rate_hz
@@ -519,6 +691,11 @@ def main(argv=None):
                 if batch:
                     run(core.process_lines(batch, now))
                 run(core.tick(now))
+                if core.telemetry and (core.last_pose_tx is None
+                                       or now - core.last_pose_tx >= POSE_PERIOD_S):
+                    pa = pose_actual()
+                    if pa:
+                        run(core.on_pose(*pa, now))
             if closed.is_set() or (eof.is_set() and lines.empty()):
                 log("sesión cerrada (EOF, stdout roto o señal): cero y salir")
                 break

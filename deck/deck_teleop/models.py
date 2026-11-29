@@ -48,3 +48,10 @@ class LinkStatus:
     scan: list | None = None           # r_cm, 180 sectores en base_link
     scan_rx: float | None = None
     scan_step_deg: int = 2
+    # ICD v1.4: mapa (una vez por sesión), pose en el mapa y batería
+    map: dict | None = None            # width, height, resolution, origin, cells (bytes), zones, name
+    pose: tuple | None = None          # (x, y, yaw, frame)
+    pose_rx: float | None = None
+    battery_v: float | None = None
+    battery_pct: int | None = None
+    battery_level: str | None = None

@@ -17,7 +17,8 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   Probar SIEMPRE primero con `--domain 99` + `tools/gate_falso.py`; el dominio 37 solo con el equipo de acuerdo.
 - El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
   con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
-- ICD en **v1.3** (transporte SSH; 1.1 = ROS-10, una sola sesión; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°).
+- ICD en **v1.4** (transporte SSH; 1.1 = ROS-10, una sola sesión; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°; 1.4 = mapa, pose y batería, ROS-12).
+- Mapa del equipo: `~/mapas/celda_v1.yaml` (241 × 223 a 5 cm, origen = zona INICIO) y `~/mapas/zonas.yaml`; solo se leen.
 - En la Deck hay iconos «Teleop AMR» (dominio 37) y «Teleop AMR (prueba, dominio 99)» (`deck/launcher/`); la app es de una sola instancia. Al desplegar código nuevo en la Deck no borrar `~/deck-teleop` con la app abierta. Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
 - Red de uso: **WiFi del Tec** (`nuc-tec`). La Deck tiene su llave `~/.ssh/id_ed25519_nuc` (ya en `authorized_keys`)
   y alias `nuc-tec` / `nuc`. **Tailscale descartado** para la Deck → NUC (la NUC está en otra tailnet);

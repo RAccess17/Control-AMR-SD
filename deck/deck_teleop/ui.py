@@ -37,6 +37,13 @@ class Ui:
         self.t0 = time.monotonic()
         self.exit_rect = pygame.Rect(self.w - 150, 15, 130, 55)
         self._walls = (None, [], [])      # (scan_rx, paredes, puntos fuera de paredes): por scan nuevo
+        self.view = "radar"               # "radar" | "mapa" (botón Y)
+        self._map_cache = (None, None)    # (id del mapa, Surface sin escalar)
+        self._map_scaled_cache = {}       # (ancho, alto) -> Surface escalada
+        self.deck_battery = None          # (porcentaje, cargando) de la Deck; lo actualiza la app
+
+    def toggle_view(self):
+        self.view = "mapa" if self.view == "radar" else "radar"
 
     def wants_exit(self, ev):
         if ev.type == pygame.MOUSEBUTTONDOWN and self.exit_rect.collidepoint(ev.pos):
@@ -61,6 +68,10 @@ class Ui:
             y = int(self.h / 2 + (self.h / 3) * math.sin(t / 11.0))
             pygame.draw.circle(self.screen, GRIS_OSC, (x, y), 3)
             pygame.display.flip()
+            return
+
+        if self.view == "mapa":
+            self._draw_full_map(safety_state, link, ox, oy)
             return
 
         pygame.draw.rect(self.screen, GRIS_OSC, self.exit_rect, 2, border_radius=10)
@@ -94,13 +105,13 @@ class Ui:
         if link.last_message:
             self._text(self.f_small, link.last_message[:60], GRIS_OSC, 50, 255, ox, oy)
 
-        # barras de velocidad ordenada
+        # barras de velocidad ordenada (compactas: debajo va el minimapa)
         c = self.cfg.control
-        self._text(self.f_small, "Velocidad ordenada", GRIS_OSC, 50, 300, ox, oy)
+        self._text(self.f_small, "Velocidad ordenada", GRIS_OSC, 50, 290, ox, oy)
         for i, (etq, v, m, u) in enumerate((("Adelante", output.vx, c.max_linear, "m/s"),
                                             ("Lateral", output.vy, c.max_linear, "m/s"),
                                             ("Giro", output.wz, c.max_angular, "rad/s"))):
-            y = 335 + i * 75
+            y = 320 + i * 58
             self._text(self.f_mid, etq, GRIS, 50, y, ox, oy)
             pygame.draw.rect(self.screen, GRIS_OSC, (200 + ox, y + oy, 360, 34), 2)
             frac = max(-1.0, min(1.0, v / m if m else 0.0))
@@ -108,13 +119,122 @@ class Ui:
             pygame.draw.rect(self.screen, GRIS, (380 + min(0, ancho) + ox, y + 2 + oy, abs(ancho), 30))
             self._text(self.f_mid, f"{v:+.2f} {u}", GRIS, 575, y, ox, oy)
 
+        self._baterias(link, 700, 80, ox, oy)
         self._radar(link, output, ox, oy)
 
+        # minimapa (Y: mapa a pantalla completa)
+        if link.map is not None:
+            self._text(self.f_small, "Mapa  (Y: ampliar)", GRIS_OSC, 50, 498, ox, oy)
+            self._draw_map(link, 50 + ox, 525 + oy, 250, 185, detalle=False)
+            self._texto_pose(link, 320, 560, ox, oy)
+        else:
+            self._text(self.f_small, "Mapa: sin datos", GRIS_OSC, 50, 498, ox, oy)
+
+        self._ayuda(link, "Y: mapa", ox, oy)
+        pygame.display.flip()
+
+    def _draw_full_map(self, safety_state, link, ox, oy):
+        """Y: mapa a pantalla completa, con una línea de estado arriba (se sigue manejando)."""
+        pygame.draw.rect(self.screen, GRIS_OSC, self.exit_rect, 2, border_radius=10)
+        self._text(self.f_mid, "Salir", GRIS, self.exit_rect.x + 30, self.exit_rect.y + 13, 0, 0)
+        color = COLOR_ESTADO.get(safety_state, GRIS)
+        self._text(self.f_mid, TEXTO_ESTADO.get(safety_state, safety_state), color, 50, 25, ox, oy)
+        self._baterias(link, 50, 62, ox, oy)
+        if link.map is not None:
+            self._draw_map(link, 40 + ox, 105 + oy, 1200, 590, detalle=True)
+            self._texto_pose(link, 50, 702, ox, oy)
+        else:
+            self._text(self.f_mid, "Sin mapa: el puente no encontró ~/mapas/*.yaml", AMBAR, 50, 380, ox, oy)
+        self._ayuda(link, "Y: volver", ox, oy)
+        pygame.display.flip()
+
+    def _ayuda(self, link, y_txt, ox, oy):
         extra = f"   |   descartados: {link.dropped}" if link.dropped else ""
         wd = "   |   watchdog" if link.watchdog else ""
-        self._text(self.f_small, "Start: armar   LB: mover   B: paro   "
-                   "Salir: tocar o View + X 2 s" + extra + wd, GRIS_OSC, 50, self.h - 60, ox, oy)
-        pygame.display.flip()
+        self._text(self.f_small, f"Start: armar   LB: mover   B: paro   {y_txt}   "
+                   "Salir: tocar o View + X 2 s" + extra + wd, GRIS_OSC, 50, self.h - 40, ox, oy)
+
+    def _baterias(self, link, x, y, ox, oy):
+        """Batería del AMR (ICD v1.4) y de la propia Deck."""
+        nivel = link.battery_level
+        if link.battery_v is None:
+            amr, col = "AMR: sin dato", AMBAR if link.ready else GRIS_OSC
+        else:
+            pct = f" ({link.battery_pct} %)" if link.battery_pct is not None else ""
+            amr = f"AMR: {link.battery_v:.1f} V{pct}"
+            col = {"BAJA": AMBAR, "CRITICA": ROJO}.get(nivel, GRIS)
+            if nivel in ("BAJA", "CRITICA"):
+                amr += f" {nivel}"
+        self.screen.blit(self.f_mid.render(amr, True, col), (x + ox, y + oy))
+        ancho = self.f_mid.size(amr)[0]
+        if self.deck_battery is not None:
+            p, cargando = self.deck_battery
+            deck = f"Deck: {p} %" + (" (cargando)" if cargando else "")
+            dcol = ROJO if p < 10 and not cargando else AMBAR if p < 20 and not cargando else GRIS
+            self._text(self.f_mid, "·", GRIS_OSC, x + ancho + 14, y, ox, oy)
+            self._text(self.f_mid, deck, dcol, x + ancho + 34, y, ox, oy)
+
+    def _map_scaled(self, m, w, h):
+        """Superficie del mapa escalada a (w, h); se arma una vez por mapa y tamaño."""
+        if self._map_cache[0] != id(m):
+            surf = pygame.Surface((m["width"], m["height"]))
+            surf.fill(NEGRO)                                   # libre = negro (OLED)
+            px = pygame.PixelArray(surf)
+            cells, mw, mh = m["cells"], m["width"], m["height"]
+            for fila in range(mh):
+                yy = mh - 1 - fila                             # fila 0 del mapa = abajo
+                base = fila * mw
+                for col in range(mw):
+                    v = cells[base + col]
+                    if v == 100:
+                        px[col, yy] = GRIS_PARED
+                    elif v == 255:
+                        px[col, yy] = (22, 22, 22)             # desconocido: casi negro
+            del px
+            self._map_cache = (id(m), surf)
+            self._map_scaled_cache = {}
+        key = (w, h)
+        if key not in self._map_scaled_cache:
+            self._map_scaled_cache[key] = pygame.transform.scale(self._map_cache[1], key)
+        return self._map_scaled_cache[key]
+
+    def _draw_map(self, link, bx, by, bw, bh, detalle):
+        """Mapa del equipo (marco `map`, +x derecha, +y arriba) ajustado a la caja, con zonas y robot.
+        Con `detalle`, también el LiDAR proyectado y los nombres de las zonas."""
+        from .telemetry import fit_map, robot_to_map, scan_points, world_to_map_screen
+        m = link.map
+        k = fit_map(m["width"], m["height"], bw, bh)
+        mw, mh = int(m["width"] * k), int(m["height"] * k)
+        x0, y0 = bx + (bw - mw) // 2, by + (bh - mh) // 2
+        self.screen.blit(self._map_scaled(m, mw, mh), (x0, y0))
+        pygame.draw.rect(self.screen, GRIS_OSC, (x0 - 1, y0 - 1, mw + 2, mh + 2), 1)
+        for nombre, (zx, zy, _) in m["zones"].items():
+            p = world_to_map_screen(zx, zy, m, x0, y0, k)
+            pygame.draw.circle(self.screen, VERDE, p, 6 if detalle else 3, 2 if detalle else 0)
+            if detalle:
+                self._text(self.f_small, nombre, VERDE, p[0] + 8, p[1] - 10, 0, 0)
+        now = time.monotonic()
+        if link.pose is None or link.pose_rx is None or now - link.pose_rx >= 2.0:
+            return
+        if detalle and link.scan is not None and link.scan_rx is not None and now - link.scan_rx < 1.0:
+            for sx, sy in scan_points(link.scan, -180, link.scan_step_deg, 8.0):
+                wx, wy = robot_to_map(sx, sy, link.pose)
+                pygame.draw.circle(self.screen, GRIS, world_to_map_screen(wx, wy, m, x0, y0, k), 2)
+        tam = 1.0 if detalle else 1.8          # en el minimapa el robot se dibuja más grande para verlo
+        pts = [world_to_map_screen(*robot_to_map(px_ * tam, py_ * tam, link.pose), m, x0, y0, k)
+               for px_, py_ in ((0.35, 0.0), (-0.2, 0.18), (-0.2, -0.18))]
+        pygame.draw.polygon(self.screen, AZUL, pts)
+
+    def _texto_pose(self, link, x, y, ox, oy):
+        now = time.monotonic()
+        if link.pose is None or link.pose_rx is None or now - link.pose_rx >= 2.0:
+            self._text(self.f_small, "Sin posición (¿corre la base?)", AMBAR, x, y, ox, oy)
+            return
+        px_, py_, yaw, frame = link.pose
+        self._text(self.f_small, f"x {px_:+.2f}  y {py_:+.2f} m  rumbo {math.degrees(yaw):+.0f}°",
+                   AZUL, x, y, ox, oy)
+        fuente = "posición: mapa (AMCL/SLAM)" if frame == "map" else "posición: odometría (aprox., desde INICIO)"
+        self._text(self.f_small, fuente, GRIS if frame == "map" else AMBAR, x, y + 26, ox, oy)
 
     def _radar(self, link, output, ox, oy):
         """Vista superior: LiDAR (frente arriba), vector medido (gris) y ordenado (verde)."""

@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.3** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°; compatibles con 1.0) |
+| Versión del documento | **1.4** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -168,6 +168,16 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 ```
 `dropped` = comandos atrasados descartados (§6, punto 4). Sirve para diagnosticar el WiFi.
 
+Desde v1.4, `state` agrega la **batería** del AMR (de `battery_monitor` del equipo; `null` si no hay dato):
+```json
+{"…":"…","battery_v":24.83,"battery_pct":84,"battery_level":"OK"}
+```
+| Campo | Notas |
+|---|---|
+| `battery_v` | V, de `/tlaloc/battery` (`sensor_msgs/BatteryState.voltage`) |
+| `battery_pct` | 0–100, aproximado (curva LiPo del equipo; en reposo) |
+| `battery_level` | `OK` / `BAJA` (< 21.0 V) / `CRITICA` (< 19.8 V) / `SIN_DATO`, de `/tlaloc/battery_level` |
+
 ### 4.7 NUC → Deck: `odom` (≤ 10 Hz) — telemetría, desde v1.2
 Velocidad **medida** del robot (EKF del equipo, `/odom`, en `base_link`):
 ```json
@@ -191,6 +201,27 @@ hoy 0.185 m adelante y +90° de giro), para que la Deck no tenga que saber cómo
 
 ≈ 2 KB por mensaje (≈ 10 KB/s) con 360 sectores. La Deck debe usar `step_deg` (no suponer 2°). Una Deck con v1.0/1.1 descarta estos tipos sin efecto (ROS-05 del lado Deck).
 
+### 4.9 NUC → Deck: `map` (una vez por sesión) — desde v1.4
+Mapa guardado por el equipo (archivos `.yaml` + `.pgm` de `map_saver`, **solo lectura**), enviado tras `ready`:
+```json
+{"v":2,"t":"map","name":"celda_v1","width":241,"height":223,"resolution":0.05,"origin":[-2.235,-4.65,0.0],"cells":"<zlib+base64>","zones":{"INICIO":[0.0,0.12,1.2]}}
+```
+| Campo | Notas |
+|---|---|
+| `cells` | `width × height` bytes, fila 0 = **abajo** (convención de ROS), comprimidos con zlib y en base64: `0` libre, `100` ocupado, `255` desconocido (umbrales del `.yaml`) |
+| `origin` | `[x, y, yaw]` de la celda (0, 0) en el marco `map`, como en el `.yaml` |
+| `zones` | Zonas con coordenadas de `~/mapas/zonas.yaml` (`[x, y, yaw_deg]`); las que están en `null` no se envían |
+
+Tamaño típico: el mapa de 241 × 223 (53 KB crudos) ocupa unos pocos KB comprimido. Sin mapa, no se envía.
+
+### 4.10 NUC → Deck: `pose` (≤ 5 Hz) — desde v1.4
+```json
+{"v":2,"t":"pose","x":1.23,"y":-0.40,"yaw":0.52,"frame":"map"}
+```
+`frame` = `"map"` si existe la TF `map → base_link` (AMCL o SLAM corriendo). Si no, `"odom"` con la TF
+`odom → base_link`: coincide con el mapa **solo si la base arrancó en la zona INICIO** (el origen del mapa)
+y se va desviando con el tiempo. La Deck lo indica en pantalla.
+
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
@@ -206,6 +237,7 @@ hoy 0.185 m adelante y +90° de giro), para que la Deck no tenga que saber cómo
 | ROS-09 | No crear nodos con nombres que ya use el equipo (nombre del nodo: `deck_teleop_bridge`). |
 | ROS-10 | **Una sola sesión a la vez.** Al arrancar, `bridge.py` busca otros procesos `bridge.py` de este proyecto del mismo usuario (p. ej. uno que quedó colgado tras un corte de WiFi), les manda SIGTERM (publican cero y salen, ROS-04) y, si en 2 s siguen vivos, SIGKILL. Solo toca procesos cuyo comando incluye `deck_teleop/bridge.py`; **nunca** procesos del equipo. Lo reporta en stderr. |
 | ROS-11 | **Telemetría de solo lectura** (v1.2): se suscribe a `/odom` y `/scan` (QoS de sensores, *best effort*) y lee la TF `base_link → laser` una vez al arrancar (si no está, usa 0.185 m / +90° y lo avisa). Envía `odom` a ≤ 10 Hz y `scan` a ≤ 5 Hz; si no hay datos, no envía nada. No publica nada. Se desactiva con `--no-telemetry`. |
+| ROS-12 | **Mapa, pose y batería de solo lectura** (v1.4): lee el mapa (`--map`, por defecto el `.yaml` más reciente de `~/mapas/`) y `~/mapas/zonas.yaml` **sin modificarlos**; se suscribe a `/tlaloc/battery` y `/tlaloc/battery_level`; consulta las TF `map → base_link` / `odom → base_link`. No publica nada. Se desactiva con `--no-telemetry`. |
 
 ## 6. Comportamiento temporal
 
@@ -249,3 +281,4 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 1.1 | 2026-11-27 | ROS-10: al arrancar, el puente cierra cualquier puente anterior de este proyecto (sesión colgada tras un corte de WiFi), para que no bloquee a la sesión nueva por ROS-02. Sin cambios en los mensajes. |
 | 1.2 | 2026-11-27 | Telemetría NUC → Deck: `odom` (velocidad medida, §4.7) y `scan` (LiDAR reducido a 180 sectores en `base_link`, §4.8); ROS-11. Compatible: no cambia `v` ni los mensajes existentes. |
 | 1.3 | 2026-11-27 | `scan` pasa de 180 sectores de 2° a **360 de 1°** (con 2° las paredes lejanas llegaban rotas). Compatible: el tamaño sale de `step_deg`. |
+| 1.4 | 2026-11-28 | Mapa (`map`, §4.9), pose en el mapa (`pose`, §4.10) y batería en `state` (§4.6); ROS-12. Compatible: tipos y campos nuevos. |

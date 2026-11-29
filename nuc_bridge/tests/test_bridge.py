@@ -242,3 +242,52 @@ def test_telemetria_limitada_y_desactivable():
     assert c.on_scan([0] * 180, 12.0, 0.1) == []                   # < 0.2 s
     off = BridgeCore(telemetry=False)
     assert off.on_odom(1, 0, 0, 0.0) == [] and off.on_scan([0] * 180, 12.0, 0.0) == []
+
+
+# ---------------------------------------------------------------- ROS-12 mapa, pose y batería
+def _mapa_en(tmp_path, w=4, h=3):
+    # PGM de arriba hacia abajo: fila superior ocupada (0), resto libre (254), una celda desconocida (205)
+    px = bytes([0] * w + [254] * w + [254, 205] + [254] * (w - 2))
+    (tmp_path / "m.pgm").write_bytes(b"P5\n# comentario\n%d %d\n255\n" % (w, h) + px)
+    (tmp_path / "m.yaml").write_text("image: m.pgm\nmode: trinary\nresolution: 0.050\n"
+                                     "origin: [-2.235, -4.650, 0]\nnegate: 0\n"
+                                     "occupied_thresh: 0.65\nfree_thresh: 0.196\n")
+    return tmp_path / "m.yaml"
+
+
+def test_load_map_y_mensaje(tmp_path):
+    import base64, zlib
+    from bridge import load_map, map_message
+    m = load_map(str(_mapa_en(tmp_path)))
+    assert (m["width"], m["height"], m["resolution"]) == (4, 3, 0.05)
+    assert m["origin"] == [-2.235, -4.65, 0.0]
+    # fila 0 = abajo: la fila ocupada del PGM (arriba) queda al final
+    assert m["cells"][-4:] == bytes([100] * 4)
+    assert m["cells"][:4] == bytes([0, 255, 0, 0])
+    msg = map_message(m, {"INICIO": [0.0, 0.12, 1.2]})
+    assert zlib.decompress(base64.b64decode(msg["cells"])) == m["cells"]
+    assert msg["t"] == "map" and msg["zones"]["INICIO"] == [0.0, 0.12, 1.2]
+
+
+def test_find_default_map_y_zonas(tmp_path):
+    from bridge import find_default_map, load_zones
+    _mapa_en(tmp_path)
+    (tmp_path / "otra.yaml").write_text("zonas: {}\n")            # no es mapa
+    assert find_default_map(str(tmp_path)).endswith("m.yaml")
+    (tmp_path / "zonas.yaml").write_text(
+        "zonas:\n  INICIO: {x: 0.0, y: 0.12, yaw_deg: 1.2}\n  UR3: {x: null, y: null, yaw_deg: null}\n")
+    assert load_zones(str(tmp_path / "zonas.yaml")) == {"INICIO": [0.0, 0.12, 1.2]}
+    assert load_zones(str(tmp_path / "no_existe.yaml")) == {}
+
+
+def test_bateria_en_state_y_pose_limitada():
+    c = BridgeCore()
+    c.on_battery(24.83, 0.84)
+    c.battery_level = "OK"
+    st = c.state_msg()
+    assert (st["battery_v"], st["battery_pct"], st["battery_level"]) == (24.83, 84, "OK")
+    c.on_battery(float("nan"), float("nan"))
+    assert c.state_msg()["battery_v"] is None and c.state_msg()["battery_pct"] is None
+    assert sends(c.on_pose(1.0, 2.0, 0.5, "odom", 0.0), "pose")[0]["frame"] == "odom"
+    assert c.on_pose(1.0, 2.0, 0.5, "odom", 0.1) == []
+    assert BridgeCore(telemetry=False).on_pose(0, 0, 0, "map", 0.0) == []

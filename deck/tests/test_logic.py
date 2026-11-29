@@ -292,3 +292,51 @@ def test_puntos_sobre_paredes_se_ocultan():
     assert len(sueltos) <= 4                      # casi todos caen sobre las 4 paredes
     caja = [(0.0, -0.9)]                           # un objeto suelto en medio del cuarto se conserva
     assert points_off_walls(pts + caja, walls)[-1] == caja[0]
+
+
+# ---------------------------------------------------------------- mapa, pose y batería (ICD v1.4)
+def test_apply_map_pose_bateria():
+    import base64, zlib
+    link = LinkStatus()
+    cells = bytes([0, 100, 255, 0, 0, 100])
+    m = {"v": 2, "t": "map", "name": "celda", "width": 3, "height": 2, "resolution": 0.05,
+         "origin": [-1.0, -2.0, 0.0], "cells": base64.b64encode(zlib.compress(cells)).decode(),
+         "zones": {"INICIO": [0.0, 0.12, 1.2]}}
+    protocol.apply(protocol.decode(json.dumps(m)), link, now=1.0)
+    assert link.map["cells"] == cells and link.map["zones"]["INICIO"] == (0.0, 0.12, 1.2)
+    malo = dict(m, width=5)                                    # tamaño incoherente: se ignora
+    link2 = LinkStatus()
+    protocol.apply(malo, link2, now=1.0)
+    assert link2.map is None
+    protocol.apply({"v": 2, "t": "pose", "x": 1, "y": 2, "yaw": 0.5, "frame": "odom"}, link, now=2.0)
+    assert link.pose == (1.0, 2.0, 0.5, "odom") and link.pose_rx == 2.0
+    protocol.apply({"v": 2, "t": "state", "battery_v": 24.8, "battery_pct": 84, "battery_level": "OK"}, link)
+    assert (link.battery_v, link.battery_pct, link.battery_level) == (24.8, 84, "OK")
+
+
+def test_mapa_a_pantalla_y_pose():
+    import math
+    from deck_teleop.telemetry import fit_map, robot_to_map, world_to_map_screen
+    m = {"width": 100, "height": 50, "resolution": 0.1, "origin": (-5.0, -2.5, 0.0)}
+    k = fit_map(100, 50, 400, 400)
+    assert k == 4.0
+    # el origen del mundo (0, 0) cae al centro del mapa; +y hacia arriba en pantalla
+    assert world_to_map_screen(0.0, 0.0, m, 0, 0, k) == (200, 100)
+    assert world_to_map_screen(0.0, 1.0, m, 0, 0, k)[1] < 100
+    # un punto 1 m adelante del robot girado 90° queda en +y del mapa
+    x, y = robot_to_map(1.0, 0.0, (2.0, 3.0, math.pi / 2))
+    assert (round(x, 6), round(y, 6)) == (2.0, 4.0)
+
+
+def test_bateria_de_la_deck(tmp_path):
+    from deck_teleop.sysinfo import deck_battery
+    (tmp_path / "ACAD").mkdir()
+    (tmp_path / "ACAD" / "type").write_text("Mains\n")
+    (tmp_path / "BAT1").mkdir()
+    (tmp_path / "BAT1" / "type").write_text("Battery\n")
+    (tmp_path / "BAT1" / "capacity").write_text("46\n")
+    (tmp_path / "BAT1" / "status").write_text("Discharging\n")
+    assert deck_battery(str(tmp_path)) == (46, False)
+    (tmp_path / "BAT1" / "status").write_text("Charging\n")
+    assert deck_battery(str(tmp_path)) == (46, True)
+    assert deck_battery(str(tmp_path / "no_existe")) is None

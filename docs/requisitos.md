@@ -19,7 +19,7 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RF-07 | Si se desconecta el mando, se envía velocidad cero. | M | `test_controller` |
 | RF-08 | Detectar la caída de la sesión SSH en ambos lados: la NUC se detiene (EOF) y la Deck lo muestra e intenta reconectar. | M | Prueba cortando el WiFi |
 | RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
-| RF-10 | Mostrar telemetría del robot en la Deck: estado del gate, velocidad medida y LiDAR (ICD v1.2 §4.7–4.8). | S | Banco (2026-11-27: LiDAR y orientación ✔; vector medido solo con los motores, ver relevamiento) |
+| RF-10 | Mostrar telemetría del robot en la Deck: estado del gate, velocidad medida, LiDAR, mapa con la pose del robot y voltaje de la batería (ICD v1.2–1.4). | S | Banco (2026-11-27: LiDAR y orientación ✔; vector medido solo con los motores, ver relevamiento) |
 | RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-teleop.md). | M | Pruebas del script + banco |
 | RF-12 | Modo brazo / teaching: cursor virtual en el marco del brazo, vista previa, guardar puntos e ir a ellos con deadman ([ADR-0005](decisiones/0005-modo-brazo-teaching.md), **propuesta**). | C | Pendiente |
 

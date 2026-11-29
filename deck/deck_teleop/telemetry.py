@@ -171,3 +171,25 @@ def _dist_to_segment(p, a, b):
 def points_off_walls(points, walls, tol=0.08):
     """Los puntos que NO caen sobre ninguna pared (a más de `tol` de todos los segmentos)."""
     return [p for p in points if all(_dist_to_segment(p, a, b) > tol for a, b in walls)]
+
+
+# ---------------------------------------------------------------- mapa (ICD v1.4)
+def fit_map(width, height, box_w, box_h):
+    """Píxeles de pantalla por celda para que el mapa quepa en la caja, conservando proporción."""
+    return min(box_w / width, box_h / height)
+
+
+def world_to_map_screen(x, y, m, x0, y0, px_per_cell):
+    """Punto del marco `map` (m) → pantalla. (x0, y0) = esquina superior izquierda del mapa dibujado;
+    +x a la derecha, +y hacia arriba (fila 0 del mapa = abajo)."""
+    ox, oy = m["origin"][0], m["origin"][1]
+    col = (x - ox) / m["resolution"]
+    fila = (y - oy) / m["resolution"]
+    return int(round(x0 + col * px_per_cell)), int(round(y0 + (m["height"] - fila) * px_per_cell))
+
+
+def robot_to_map(px, py, pose):
+    """Punto en base_link → marco de la pose (map u odom)."""
+    x, y, yaw = pose[0], pose[1], pose[2]
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x + c * px - s * py, y + s * px + c * py

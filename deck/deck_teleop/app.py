@@ -16,6 +16,7 @@ from . import protocol
 from .config import load
 from .controller import Controller
 from .models import LinkStatus
+from .sysinfo import deck_battery
 
 
 def log(msg):
@@ -102,6 +103,8 @@ def main(argv=None):
             log(f"no se pudo lanzar ssh: {e}")
 
     tel, tel_log = {}, [time.monotonic()]
+    y_prev = False
+    deck_bat_t = [-1e9]
     running = True
     try:
         while running:
@@ -112,6 +115,17 @@ def main(argv=None):
                     running = False
                 src.handle_event(ev)
             gp = src.read(now)
+
+            # batería de la propia Deck (cada 10 s)
+            if ui and now - deck_bat_t[0] >= 10.0:
+                deck_bat_t[0] = now
+                ui.deck_battery = deck_battery()
+
+            # Y: alternar radar / mapa (flanco de subida)
+            y_down = gp.pressed("y")
+            if ui and y_down and not y_prev:
+                ui.toggle_view()
+            y_prev = y_down
 
             # salida con View + X sostenidos 2 s (no usa Start, que arma el gate)
             if gp.pressed("back") and gp.pressed("x"):
