@@ -101,3 +101,8 @@ No lo lanza ningún launch file: se corre a mano (`ros2 run tlaloc_cobot cobot_b
   Ir a un punto arbitrario requeriría que **el equipo** agregue un servicio a `cobot_bridge`
   (no se modifica su código desde este proyecto).
 - Con 5 °/s, el brazo sirve para "definir un punto y luego ir", no para moverlo en vivo con el mando.
+
+## Batería (actualizado el 2026-11-29)
+`battery_monitor` (del equipo) toma el voltaje de `/tlaloc/status` (campos `batt_ok` y `batt_mV`, firmware v23)
+y publica `/tlaloc/battery` y `/tlaloc/battery_level`. El 2026-11-27 leía 24.98 V; el 2026-11-29 el MCU
+manda `batt_ok: false`, `batt_mV: 0` con el robot en pila. Ver [hallazgo H-01](hallazgos-para-el-equipo.md#h-01--el-mcu-reporta-la-batería-como-inválida).

@@ -2,6 +2,7 @@
 
 ## [No publicado]
 ### Añadido
+- `docs/hallazgos-para-el-equipo.md`: problemas del sistema del equipo vistos en las pruebas (H-01: el MCU reporta la batería como inválida, `batt_ok: false`/`batt_mV: 0`, desde que se montó el brazo; H-02: cortes del enlace MCU ⇄ MQTT). Regla de seguridad en CLAUDE.md: el brazo está montado y no se debe desbloquear.
 - **Meta de Nav2 en la Deck (ICD v1.5, ROS-13, ADR-0006 parte A):** el puente lee la ruta (`/plan`) y el estado/feedback de `navigate_to_pose` (solo lectura) y la Deck dibuja la ruta y la meta en el minimapa y en el mapa completo, con estado, distancia y tiempo restantes.
 - **Enviar metas a Nav2 desde la Deck (ADR-0006 parte B, ICD v1.6, ROS-14):** en el mapa completo se toca el destino (arrastrar fija el rumbo); validación en la Deck (dentro del mapa, huella libre de 0.41 m) y en la NUC (`compute_path_to_pose`, sin mover el robot); ventana de confirmación (A confirma, X cancela, 15 s). **La Deck nunca interrumpe a otro cliente** (Optix, RViz…) ni cancela metas ajenas; el paro B sigue desarmando el gate. X cancela la meta propia; también se cancela al cerrar la sesión.
 - `tools/nav2_falso.py` (con `--optix`) y `tools/prueba_metas.py`: pruebas del envío de metas sin robot en el dominio 99.

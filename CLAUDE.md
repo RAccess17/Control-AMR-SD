@@ -30,10 +30,14 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 1. **Prioridad actual: control de la base (AMR)** → cerrar la Fase 2 (verificar en vivo lo pendiente del
    informe) y pasar a la Fase 3 (banco con el robot real, con el equipo). El brazo (ADR-0005, propuesta) queda en pausa; para su parte experimental se
    eligió la variante C (solo IMU).
-2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3).
+2. Avisar al equipo que se agregó la llave de la Deck a `authorized_keys` (ICD §1.3) y compartirles
+   `docs/hallazgos-para-el-equipo.md` (H-01 batería sin lectura en el MCU, H-02 cortes del enlace MCU ⇄ MQTT).
 3. Fase 1 pendiente: latencia con el robot en movimiento. Decidir si la dirección por inclinación entra al esquema (ADR nueva).
 
 ## Datos y decisiones ya tomados
+- ⚠ **El brazo ya está montado sobre el AMR** (2026-11-29). Si se **desbloquea**, el brazo **cae sobre el
+  LiDAR**. Nunca llamar servicios `/cobot/*`, publicar en topics del brazo ni lanzar/detener `cobot_bridge`
+  o `brazo_nxp` (corre en otra computadora). Ante cualquier acción que pueda liberar el brazo, preguntar antes.
 - AMR **Tlaloc**, base **mecanum** (x, y, giro), nominal 1 m/s. NUC: Ubuntu 24.04, **ROS 2 Jazzy**,
   **`ROS_DOMAIN_ID=37`**, sin `twist_mux`. Cadena: `/cmd_vel_nav` → `motion_safety_gate` →
   `/tlaloc/cmd_vel_safe` → MQTT → firmware S32K344 (ver `docs/nuc-relevamiento.md`).

@@ -10,6 +10,7 @@ Teleoperación opcional del AMR del reto desde una Steam Deck, para entrenamient
 - [Interfaz de teleoperación (ICD, SSH)](docs/interfaz-teleop.md)
 - [Arquitectura](docs/arquitectura.md)
 - [Decisiones (ADR)](docs/decisiones/)
+- [Hallazgos para el equipo](docs/hallazgos-para-el-equipo.md)
 
 ## Uso rápido
 En la Deck (modo escritorio) hay dos iconos en el escritorio:
