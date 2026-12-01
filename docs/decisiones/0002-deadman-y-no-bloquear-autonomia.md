@@ -34,3 +34,5 @@ Si deja de publicar sin avisar, el robot depende solo del watchdog para deteners
 - El silencio tras la ráfaga de ceros es compatible con el gate: si el último comando fue cero, su
   timeout solo detiene (no FAULT). Nuestro watchdog (300 ms) actúa antes que el del gate (500 ms).
 - Sin multiplexor: `bridge.py` no publica si detecta otros publicadores en `/cmd_vel_nav` (ROS-02).
+  *(Rev. ICD v1.7, 2026-12-01: solo si otro nodo publicó en el último segundo o la rutina está ocupada.
+  B además congela el brazo, [ADR-0007](0007-paro-congela-brazo.md).)*

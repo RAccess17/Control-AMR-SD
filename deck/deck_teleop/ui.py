@@ -26,7 +26,7 @@ TUTORIAL = [
         "LB (mantener): permite moverse; al soltarlo el robot se detiene",
         "Stick izquierdo: adelante / atrás / lateral",
         "Stick derecho: girar",
-        "B: PARO. Se libera con Start (LB y B sueltos)",
+        "B: PARO y congela el brazo. Start libera la base (no el brazo)",
         "Salir: tocar «Salir» o mantener View + X 2 s",
     ]),
     ("La pantalla", [
@@ -161,14 +161,27 @@ class Ui:
             self._text(self.f_mid, f"Gate: {gate}", VERDE if gate == "ARMED" else AMBAR, 40, 160, ox, oy)
         sesion = "Sesión: armada" if link.armed else "Sesión: pulsa Start"
         self._text(self.f_mid, sesion, VERDE if link.armed else AMBAR, 330, 160, ox, oy)
-        # tercera línea: solo avisos que piden hacer algo
-        if link.other_publishers:
+        # tercera línea: avisos que piden hacer algo; si no hay, brazo y rutina (solo lectura)
+        from .models import motion_blocked
+        from .textos import aviso_paro_brazo, linea_brazo_rutina
+        paro_brazo = aviso_paro_brazo(link, time.monotonic())
+        resumen = linea_brazo_rutina(link)
+        if paro_brazo:
+            texto_p, tono_p = paro_brazo
+            self._text(self.f_small, texto_p, ROJO if tono_p == "rojo" else VERDE, 40, 202, ox, oy)
+        elif motion_blocked(link):
             nav_activo = link.nav is not None and link.nav.get("status") in ("ACCEPTED", "EXECUTING")
-            aviso = ("Nav2 activo: sticks deshabilitados" if nav_activo
-                     else f"Otro programa publica en /cmd_vel_nav")
+            if link.rutina and link.rutina.get("ocupado"):
+                aviso = f"Rutina: {link.rutina.get('paso') or '?'} (sticks bloqueados)"[:50]
+            elif nav_activo:
+                aviso = "Nav2 activo: sticks deshabilitados"
+            else:
+                aviso = "Otro programa publica en /cmd_vel_nav"
             self._text(self.f_small, aviso, ROJO, 40, 202, ox, oy)
         elif gate == "FAULT":
             self._text(self.f_small, "Pulsa Start para rearmar", ROJO, 40, 202, ox, oy)
+        elif resumen:
+            self._text(self.f_small, resumen, GRIS_OSC, 40, 202, ox, oy)
         elif link.last_message and not link.last_message.startswith("puente listo"):
             self._text(self.f_small, link.last_message[:50], GRIS_OSC, 40, 202, ox, oy)
 

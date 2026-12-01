@@ -162,18 +162,122 @@ def test_estop_y_cmd_en_el_mismo_lote():
     assert (0.2, 0.0, 0.0) not in publishes(a)
 
 
-# ---------------------------------------------------------------- ROS-02
-def test_no_publica_con_otros_publicadores():
+# ---------------------------------------------------------------- ROS-02 (v1.7: por actividad)
+def test_publicadores_callados_no_bloquean():
     c = armed_core()
-    c.other_publishers = 1
-    assert publishes(c.process_lines([cmd(0, 0.1)], 0.0)) == []
+    c.other_publishers = 3                      # ajuste_mesa, rutina, velocity_smoother… quietos
+    c.update_activity(0.0)
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.0)) == [(0.1, 0.0, 0.0)]
 
 
-def test_otro_publicador_en_movimiento_para():
+def test_mensaje_ajeno_bloquea_un_segundo():
+    c = armed_core()
+    c.on_topic_cmd((0.05, 0.0, 0.0), 0.0)       # otro nodo publicó
+    assert c.other_active
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.1)) == []
+    c.tick(1.2)                                 # pasó más de 1 s sin mensajes ajenos
+    assert not c.other_active
+    assert publishes(c.process_lines([cmd(1, 0.1)], 1.2)) == [(0.1, 0.0, 0.0)]
+
+
+def test_eco_propio_no_cuenta_como_ajeno():
+    c = armed_core()
+    for i in range(5):
+        t = i * 0.05
+        for v in publishes(c.process_lines([cmd(i, 0.1)], t)):
+            c.note_published(v, t)
+        c.on_topic_cmd((0.1, 0.0, 0.0), t + 0.01)   # eco del propio mensaje
+    c.tick(0.3)
+    assert not c.other_active
+
+
+def test_eco_vencido_cuenta_como_ajeno():
+    c = BridgeCore()
+    c.note_published((0.1, 0.0, 0.0), 0.0)
+    c.on_topic_cmd((0.1, 0.0, 0.0), 1.5)        # llegó demasiado tarde: no se puede saber
+    assert c.other_active
+
+
+def test_otro_nodo_en_movimiento_para():
     c = armed_core()
     c.process_lines([cmd(0, 0.1)], 0.0)
-    c.other_publishers = 1
+    c.on_topic_cmd((0.0, 0.0, 0.3), 0.02)
     assert publishes(c.tick(0.05)) == [ZERO]
+
+
+def test_rutina_ocupada_bloquea_sticks():
+    c = armed_core()
+    c.on_rutina_estado('{"ocupado": true, "paso": "AGARRANDO"}', 0.0)
+    assert publishes(c.process_lines([cmd(0, 0.1)], 0.0)) == []
+    c.on_rutina_estado('{"ocupado": false, "paso": "LIBRE"}', 0.5)
+    assert publishes(c.process_lines([cmd(1, 0.1)], 0.5)) == [(0.1, 0.0, 0.0)]
+
+
+def test_estado_de_rutina_y_brazo_en_state():
+    c = BridgeCore()
+    c.on_rutina_estado('{"ocupado": false, "paso": "LIBRE", "ultimo": "x", "ok": true, "ciclos": 2}', 0.0)
+    c.on_cobot_estado("homing=True homing_nxp=True en_trabajo=True ocupado=False pinza=cerrada "
+                      "paro_amr=False q=[0.0 -27.0 -2.1 0.0] ultimo=Detenido con ! (ejes sostenidos)", 0.0)
+    st = sends(c.tick(0.1), "state")[0]
+    assert st["other_active"] is False
+    assert st["rutina"] == {"ocupado": False, "paso": "LIBRE"}
+    assert st["cobot"] == {"homing": True, "en_trabajo": True, "ocupado": False, "paro_amr": False,
+                           "q": [0.0, -27.0, -2.1, 0.0]}
+    c.last_state_tx = None
+    st = sends(c.tick(5.0), "state")[0]          # sin mensajes nuevos: se vuelven desconocidos
+    assert st["rutina"] is None and st["cobot"] is None
+
+
+def test_parse_estados_invalidos():
+    assert bridge.parse_rutina_estado("no es json") is None
+    assert bridge.parse_rutina_estado('{"paso": "X"}') is None
+    assert bridge.parse_cobot_estado("algo raro") is None
+    c = bridge.parse_cobot_estado("homing=False homing_nxp=False en_trabajo=False ocupado=False "
+                                  "pinza=? paro_amr=True q=[sin homing] ultimo=")
+    assert c["homing"] is False and c["paro_amr"] is True and c["q"] is None
+
+
+# ---------------------------------------------------------------- ROS-15: paro que congela el brazo
+def stops(actions):
+    return [v for k, v in actions if k == "stop"]
+
+
+def test_estop_con_freeze_congela_el_brazo():
+    c = armed_core()
+    a = c.process_lines([json.dumps({"v": 2, "t": "estop", "active": True, "freeze_arm": True})], 0.0)
+    assert stops(a) == ["cobot"]
+    assert "disarm" in calls(a) and ZERO in publishes(a)
+
+
+def test_estop_con_rutina_ocupada_la_detiene():
+    c = armed_core()
+    c.on_rutina_estado('{"ocupado": true, "paso": "YENDO_A_UR3"}', 0.0)
+    a = c.process_lines([json.dumps({"v": 2, "t": "estop", "active": True, "freeze_arm": True})], 0.1)
+    assert stops(a) == ["cobot", "rutina"]
+
+
+def test_estop_sin_freeze_no_toca_el_brazo():
+    c = armed_core()
+    c.on_rutina_estado('{"ocupado": true, "paso": "AGARRANDO"}', 0.0)
+    assert stops(c.process_lines([estop(True)], 0.1)) == []      # p. ej. reenvío al reconectar
+    c2 = armed_core()
+    assert stops(c2.process_lines([json.dumps({"v": 2, "t": "estop", "active": False,
+                                               "freeze_arm": True})], 0.0)) == []
+
+
+def test_stop_result():
+    c = BridgeCore()
+    m = sends(c.on_stop_result("cobot", True, "Detenido con !"), "stop_result")[0]
+    assert m == {"v": 2, "t": "stop_result", "target": "cobot", "success": True,
+                 "message": "Detenido con !"}
+
+
+def test_nunca_otros_servicios_del_brazo():
+    """ROS-15: del brazo solo /cobot/detener; el puente no conoce otro servicio /cobot/*."""
+    src = open(bridge.__file__, encoding="utf-8").read()
+    for prohibido in ("/cobot/rearmar", "/cobot/inicializar", "/cobot/homing", "/cobot/trabajo",
+                      "/cobot/pinza", "/cobot/cmd", "/rutina/ciclo"):
+        assert prohibido not in src
 
 
 # ---------------------------------------------------------------- mensajes de salida
@@ -330,6 +434,16 @@ def test_can_send_prioridad_del_equipo():
     assert c.can_send() == (False, "Optix conectado")
     c.set_nav_clients(["rviz_navigation_dialog_action_client"], True)
     assert c.can_send() == (False, "RViz conectado")
+    # ROS-14 v1.7: la rutina del equipo siempre es cliente; solo bloquea ocupada o sin estado
+    c.set_nav_clients(["rutina"], True)
+    assert c.can_send() == (False, "rutina sin estado")
+    c.on_rutina_estado('{"ocupado": false, "paso": "LIBRE"}', 0.0)
+    assert c.can_send() == (True, None)
+    c.on_rutina_estado('{"ocupado": true, "paso": "FOTO_A"}', 0.1)
+    assert c.can_send() == (False, "rutina ocupada (FOTO_A)")
+    c.on_rutina_estado('{"ocupado": false, "paso": "LIBRE"}', 0.2)
+    c.set_nav_clients(["rutina", "optix_bridge"], True)
+    assert c.can_send() == (False, "Optix conectado")
     c.set_nav_clients([], True)
     c.on_nav_statuses([(b"ajena", 2, (10, 0))])                        # meta ajena en curso
     assert c.can_send() == (False, "meta de otro cliente en curso")

@@ -14,6 +14,8 @@
   (su último punto es la meta) y la acción publica estado y *feedback* (distancia y tiempo restantes).
 - Nav2 publica velocidad en `/cmd_vel_nav` (por el `velocity_smoother`), el mismo punto que la teleop.
   Sin `twist_mux`, **teleop y Nav2 no conviven**: con Nav2 corriendo, `bridge.py` no publica (ROS-02).
+  *(Rev. 2026-12-01, ICD v1.7: ahora solo bloquea mientras Nav2 u otro nodo **está publicando**; la rutina
+  del equipo inactiva ya no bloquea las metas, ocupada sí. Ver ROS-02 y ROS-14.)*
 - Huella del robot en Nav2: 0.63 × 0.51 m (`footprint` + 0.02 de *padding*), inflado de 0.55 m.
 
 ## Parte A — Ver la meta y la ruta (aceptada, solo lectura)

@@ -1,11 +1,11 @@
-"""Mensajes del ICD v1.0 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
+"""Mensajes del ICD v1.7 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
 import base64
 import json
 import time
 import zlib
 
 INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose", "nav",
-            "goal_check_result", "goal_result")
+            "goal_check_result", "goal_result", "stop_result")
 
 SCHEMA_V = 2
 
@@ -22,9 +22,12 @@ def cmd(seq, vel, now=None):
     return m
 
 
-def estop(active, now=None):
+def estop(active, now=None, freeze_arm=False):
+    """`freeze_arm` (v1.7): solo en el estop de un B recién presionado; congela el brazo (ROS-15)."""
     m = _base("estop", now)
     m["active"] = bool(active)
+    if active and freeze_arm:
+        m["freeze_arm"] = True
     return m
 
 
@@ -56,6 +59,7 @@ def apply(msg, link, now=None):
         link.armed = False
         link.gate_state = msg.get("gate_state")
         link.other_publishers = int(msg.get("other_publishers") or 0)
+        link.other_active = msg.get("other_active")
         link.last_message = f"puente listo ({msg.get('topic')}, dominio {msg.get('ros_domain_id')})"
     elif t == "arm_result":
         link.armed = bool(msg.get("success"))
@@ -71,6 +75,14 @@ def apply(msg, link, now=None):
         link.battery_v = msg.get("battery_v")
         link.battery_pct = msg.get("battery_pct")
         link.battery_level = msg.get("battery_level")
+        if "other_active" in msg:                       # v1.7
+            link.other_active = bool(msg.get("other_active"))
+            r, c = msg.get("rutina"), msg.get("cobot")
+            link.rutina = r if isinstance(r, dict) else None
+            link.cobot = c if isinstance(c, dict) else None
+    elif t == "stop_result":
+        target = str(msg.get("target"))
+        link.stop_results[target] = (bool(msg.get("success")), str(msg.get("message", "")), now)
     elif t == "odom":
         try:
             link.odom = (float(msg["vx"]), float(msg["vy"]), float(msg["wz"]))

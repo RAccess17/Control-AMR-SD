@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.0).
+"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.7).
 
 Lo lanza la propia sesión SSH de la Deck; vive solo mientras dura la sesión.
 - stdin:  líneas JSON de la Deck (`cmd`, `estop`, `arm`).
@@ -14,6 +14,7 @@ Dependencias: solo Python estándar + rclpy, geometry_msgs, std_msgs, std_srvs (
 """
 import argparse
 import base64
+import collections
 import glob
 import json
 import math
@@ -65,6 +66,11 @@ def is_zero(cmd):
 
 
 POSE_PERIOD_S = 0.2   # ROS-12: pose ≤ 5 Hz
+SPIN_PER_CYCLE = 20      # callbacks por ciclo: odom, scan, eco de /cmd_vel_nav… no deben atrasarse
+FOREIGN_WINDOW_S = 1.0   # ROS-02 (v1.7): otro nodo publicó en /cmd_vel_nav hace menos de esto ⇒ bloquear
+OWN_ECHO_S = 1.0         # ROS-02: un mensaje recibido igual a uno propio de hace < esto es nuestro eco
+RUTINA_STALE_S = 2.0     # ROS-16: sin /rutina/estado en este tiempo ⇒ desconocido
+COBOT_STALE_S = 3.0      # ROS-16: sin /cobot/estado en este tiempo ⇒ desconocido
 NAV_PERIOD_S = 0.5    # ROS-13: nav ≤ 2 Hz
 NAV_PATH_MAX = 60
 GOAL_STATUS = {0: None, 1: "ACCEPTED", 2: "EXECUTING", 3: "CANCELING", 4: "SUCCEEDED",
@@ -81,6 +87,41 @@ def nav_block_reason(clients):
     if any("rviz" in c for c in clients):
         return "RViz conectado"
     return f"{clients[0]} conectado" if clients else None
+
+
+def parse_rutina_estado(text):
+    """ROS-16: {"ocupado", "paso"} de /rutina/estado (JSON del nodo `rutina`), o None si no se entiende."""
+    try:
+        d = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(d, dict) or "ocupado" not in d:
+        return None
+    return {"ocupado": bool(d.get("ocupado")), "paso": str(d.get("paso") or "")[:40]}
+
+
+def _bool_txt(v):
+    return {"True": True, "False": False}.get(v)
+
+
+def parse_cobot_estado(text):
+    """ROS-16: dict de /cobot/estado de `brazo_nxp` ('homing=True … q=[0.0 -27.0 …] ultimo=…'), o None."""
+    if not isinstance(text, str) or "homing=" not in text:
+        return None
+    cuerpo, _, ultimo = text.partition(" ultimo=")
+    q = None
+    if "q=[" in cuerpo:
+        antes, _, resto = cuerpo.partition("q=[")
+        qtxt, _, despues = resto.partition("]")
+        cuerpo = antes + despues
+        try:
+            q = [round(float(v), 1) for v in qtxt.split()] or None
+        except ValueError:
+            q = None
+    kv = dict(tok.split("=", 1) for tok in cuerpo.split() if "=" in tok)
+    return {"homing": _bool_txt(kv.get("homing")), "en_trabajo": _bool_txt(kv.get("en_trabajo")),
+            "ocupado": _bool_txt(kv.get("ocupado")), "paro_amr": _bool_txt(kv.get("paro_amr")),
+            "pinza": kv.get("pinza"), "q": q, "ultimo": ultimo.strip()[:60]}
 
 
 def decimate(points, max_n=NAV_PATH_MAX):
@@ -224,6 +265,7 @@ class BridgeCore:
 
     ("publish", (vx, vy, wz))   publicar en el topic de velocidad
     ("call", "arm" | "disarm")  llamar al servicio del gate
+    ("stop", "cobot" | "rutina")  ROS-15: llamar a /cobot/detener o /rutina/detener
     ("send", dict)              escribir una línea JSON hacia la Deck
     """
 
@@ -262,13 +304,21 @@ class BridgeCore:
         self.own_uuids = set()
         self.own_active = False
         self.foreign_active = False
+        self.own_sent = collections.deque()   # ROS-02: (hora, cmd) publicados por el puente
+        self.foreign_rx = None                 # última vez que otro nodo publicó en el topic
+        self.other_active = False
+        self.rutina = None                     # ROS-16
+        self.rutina_rx = None
+        self.cobot = None
+        self.cobot_rx = None
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
         return [("send", {"v": SCHEMA_V, "t": "ready", "ros_distro": self.ros_distro,
                           "ros_domain_id": self.ros_domain_id, "topic": self.topic,
                           "msg_type": "geometry_msgs/msg/Twist", "gate_state": self.gate_state,
-                          "other_publishers": self.other_publishers})]
+                          "other_publishers": self.other_publishers,
+                          "other_active": self.other_active})]
 
     # ------------------------------------------------------------ entrada
     @staticmethod
@@ -307,7 +357,7 @@ class BridgeCore:
                         continue
                 best = msg
             elif msg["t"] == "estop":
-                actions += self.on_estop(bool(msg.get("active")))
+                actions += self.on_estop(bool(msg.get("active")), msg.get("freeze_arm") is True)
             elif msg["t"] == "arm":
                 actions += self.on_arm()
             elif msg["t"].startswith("goal_"):
@@ -324,13 +374,13 @@ class BridgeCore:
         self.last_seq = seq
         self.last_cmd_rx = now
         self.watchdog_fired = False
-        if self.estop or not self.session_armed or self.other_publishers > 0:
+        if self.estop or not self.session_armed or self.motion_blocked:
             return []
         cmd = saturate(msg)
         self.moving = not is_zero(cmd)
         return [("publish", cmd)]
 
-    def on_estop(self, active):
+    def on_estop(self, active, freeze_arm=False):
         if active:
             was = self.estop
             self.estop = True
@@ -339,6 +389,10 @@ class BridgeCore:
             acts = [("publish", ZERO)]
             if not was:
                 acts.append(("call", "disarm"))     # seguridad: desarma aunque la meta sea ajena
+            if freeze_arm:                          # ROS-15: solo con un B nuevo (no al reconectar)
+                acts.append(("stop", "cobot"))      # congela y sostiene; nunca suelta el brazo
+                if self.rutina_busy:
+                    acts.append(("stop", "rutina"))
             if self.own_active:
                 acts.append(("nav_cancel_own", None))  # solo cancela la meta propia (ROS-14)
             return acts
@@ -363,9 +417,65 @@ class BridgeCore:
                               "message": str(message)}))
         return acts
 
+    def on_stop_result(self, target, success, message):
+        """ROS-15: respuesta de /cobot/detener o /rutina/detener."""
+        return [("send", {"v": SCHEMA_V, "t": "stop_result", "target": target,
+                          "success": bool(success), "message": str(message)})]
+
+    # ------------------------------------------------------------ convivencia (ROS-02 v1.7)
+    def note_published(self, cmd, now):
+        """Registra un comando propio para no confundir su eco con otro nodo."""
+        self.own_sent.append((now, tuple(round(c, 6) for c in cmd)))
+        while len(self.own_sent) > 200:
+            self.own_sent.popleft()
+
+    def on_topic_cmd(self, cmd, now):
+        """Mensaje recibido en /cmd_vel_nav: si no es eco de uno propio, otro nodo está publicando."""
+        while self.own_sent and now - self.own_sent[0][0] > OWN_ECHO_S:
+            self.own_sent.popleft()
+        key = tuple(round(c, 6) for c in cmd)
+        for i, (_, c) in enumerate(self.own_sent):
+            if c == key:
+                del self.own_sent[i]
+                return
+        self.foreign_rx = now
+        self.other_active = True
+
+    def update_activity(self, now):
+        self.other_active = self.foreign_rx is not None and now - self.foreign_rx < FOREIGN_WINDOW_S
+        if self.rutina is not None and now - self.rutina_rx > RUTINA_STALE_S:
+            self.rutina = None
+            self.nav_dirty = True
+        if self.cobot is not None and now - self.cobot_rx > COBOT_STALE_S:
+            self.cobot = None
+
+    @property
+    def rutina_busy(self):
+        return bool(self.rutina and self.rutina.get("ocupado"))
+
+    @property
+    def motion_blocked(self):
+        """Los sticks no publican: otro nodo mueve el robot o la rutina del equipo está ocupada."""
+        return self.other_active or self.rutina_busy
+
+    # ------------------------------------------------------------ rutina y brazo (ROS-16)
+    def on_rutina_estado(self, text, now):
+        r = parse_rutina_estado(text)
+        if r is None:
+            return
+        if self.rutina is None or r["ocupado"] != self.rutina["ocupado"] or r["paso"] != self.rutina["paso"]:
+            self.nav_dirty = True
+        self.rutina, self.rutina_rx = r, now
+
+    def on_cobot_estado(self, text, now):
+        c = parse_cobot_estado(text)
+        if c is not None:
+            self.cobot, self.cobot_rx = c, now
+
     # ------------------------------------------------------------ periódico
     def tick(self, now):
         acts = []
+        self.update_activity(now)
         # ROS-01: watchdog
         if (self.moving and self.last_cmd_rx is not None
                 and now - self.last_cmd_rx > WATCHDOG_S):
@@ -373,11 +483,11 @@ class BridgeCore:
             self.watchdog_fired = True
             acts.append(("publish", ZERO))
             log("watchdog: sin cmd en %.0f ms -> cero" % (WATCHDOG_S * 1000))
-        # ROS-02: si aparecen otros publicadores en pleno movimiento, parar
-        if self.moving and self.other_publishers > 0:
+        # ROS-02: si otro nodo empieza a publicar (o la rutina se ocupa) en pleno movimiento, parar
+        if self.moving and self.motion_blocked:
             self.moving = False
             acts.append(("publish", ZERO))
-            log("otro publicador en el topic -> cero y sin publicar")
+            log("otro nodo publica en el topic o la rutina está ocupada -> cero y sin publicar")
         if self.last_state_tx is None or now - self.last_state_tx >= STATE_PERIOD_S:
             self.last_state_tx = now
             acts.append(("send", self.state_msg()))
@@ -389,7 +499,11 @@ class BridgeCore:
                 "gate_state": self.gate_state, "motion_enabled": self.motion_enabled,
                 "other_publishers": self.other_publishers, "session_armed": self.session_armed,
                 "battery_v": self.battery_v, "battery_pct": self.battery_pct,
-                "battery_level": self.battery_level}
+                "battery_level": self.battery_level, "other_active": self.other_active,
+                "rutina": self.rutina,
+                "cobot": None if self.cobot is None else {k: self.cobot[k] for k in
+                                                          ("homing", "en_trabajo", "ocupado",
+                                                           "paro_amr", "q")}}
 
     def on_battery(self, voltage, fraction):
         ok = isinstance(voltage, (int, float)) and math.isfinite(voltage) and voltage > 0
@@ -432,11 +546,18 @@ class BridgeCore:
             self.nav_dirty = True
 
     def can_send(self):
-        """(puede, motivo): la Deck solo manda metas si nadie más está usando Nav2 (ADR-0006)."""
+        """(puede, motivo): la Deck solo manda metas si nadie más está usando Nav2 (ADR-0006).
+        La rutina del equipo siempre es cliente: solo bloquea ocupada o sin estado (ROS-14 v1.7)."""
         if not self.nav_available:
             return False, "Nav2 no disponible (¿corre navegacion.launch.py?)"
-        if self.nav_clients:
-            return False, nav_block_reason(self.nav_clients)
+        if self.rutina_busy:
+            paso = self.rutina.get("paso")
+            return False, f"rutina ocupada ({paso})" if paso else "rutina ocupada"
+        otros = [c for c in self.nav_clients if c != "rutina"]
+        if otros:
+            return False, nav_block_reason(otros)
+        if "rutina" in self.nav_clients and self.rutina is None:
+            return False, "rutina sin estado"
         if self.foreign_active:
             return False, "meta de otro cliente en curso"
         return True, None
@@ -606,6 +727,10 @@ def main(argv=None):
     ap.add_argument("--scan-topic", default="/scan")
     ap.add_argument("--map", default=None, help="yaml del mapa (por defecto el más reciente de ~/mapas)")
     ap.add_argument("--zones", default=MAPS_DIR + "/zonas.yaml")
+    ap.add_argument("--cobot-stop-service", default="/cobot/detener")     # ROS-15
+    ap.add_argument("--rutina-stop-service", default="/rutina/detener")   # ROS-15
+    ap.add_argument("--rutina-topic", default="/rutina/estado")           # ROS-16
+    ap.add_argument("--cobot-topic", default="/cobot/estado")             # ROS-16
     args = ap.parse_args(argv)
 
     close_stale_bridges()      # ROS-10, antes de crear el publicador
@@ -625,6 +750,9 @@ def main(argv=None):
     pub = node.create_publisher(Twist, args.topic, 10)
     clients = {"arm": node.create_client(Trigger, args.arm_service),
                "disarm": node.create_client(Trigger, args.disarm_service)}
+    # ROS-15: del brazo y la rutina SOLO estos dos servicios de paro (congelan; nunca sueltan)
+    stop_clients = {"cobot": node.create_client(Trigger, args.cobot_stop_service),
+                    "rutina": node.create_client(Trigger, args.rutina_stop_service)}
     domain = os.environ.get("ROS_DOMAIN_ID")
     core = BridgeCore(args.topic, os.environ.get("ROS_DISTRO", "?"),
                       int(domain) if domain and domain.isdigit() else None,
@@ -638,6 +766,25 @@ def main(argv=None):
         core.motion_enabled = bool(msg.data)
 
     node.create_subscription(String, args.state_topic, on_state, 10)
+
+    # ROS-02 (v1.7): leer /cmd_vel_nav para saber si otro nodo está moviendo el robot
+    def on_topic(m):
+        with lock:
+            core.on_topic_cmd((m.linear.x, m.linear.y, m.angular.z), time.monotonic())
+
+    node.create_subscription(Twist, args.topic, on_topic, 20)
+
+    # ROS-16: rutina y brazo, solo lectura (siempre: la rutina ocupada bloquea por seguridad)
+    def on_rutina(m):
+        with lock:
+            core.on_rutina_estado(m.data, time.monotonic())
+
+    def on_cobot(m):
+        with lock:
+            core.on_cobot_estado(m.data, time.monotonic())
+
+    node.create_subscription(String, args.rutina_topic, on_rutina, 10)
+    node.create_subscription(String, args.cobot_topic, on_cobot, 10)
 
     # ---- telemetría de solo lectura (ROS-11)
     laser_tf = [LASER_DEFAULT]
@@ -742,7 +889,29 @@ def main(argv=None):
     def publish(cmd):
         t = Twist()
         t.linear.x, t.linear.y, t.angular.z = cmd
+        with lock:
+            core.note_published((t.linear.x, t.linear.y, t.angular.z), time.monotonic())
         pub.publish(t)
+
+    def stop_call(target):
+        """ROS-15: /cobot/detener o /rutina/detener; el resultado va a la Deck con stop_result."""
+        cli = stop_clients[target]
+        if not cli.service_is_ready():
+            nombre = "brazo_nxp" if target == "cobot" else "rutina"
+            log(f"paro {target}: servicio no disponible")
+            run(core.on_stop_result(target, False, f"servicio no disponible (¿corre {nombre}?)"))
+            return
+        log(f"paro {target}: llamando al servicio")
+        fut = cli.call_async(Trigger.Request())
+
+        def done(f):
+            res = f.result()
+            ok = res is not None and res.success
+            msg = res.message if res is not None else "sin respuesta"
+            log(f"paro {target}: {ok} {msg}")
+            with lock:
+                run(core.on_stop_result(target, ok, msg))
+        fut.add_done_callback(done)
 
     def call(name):
         cli = clients[name]
@@ -839,6 +1008,8 @@ def main(argv=None):
                 publish(val)
             elif kind == "call":
                 call(val)
+            elif kind == "stop":
+                stop_call(val)
             elif kind == "send":
                 send(val)
             elif kind == "nav_check":
@@ -892,6 +1063,7 @@ def main(argv=None):
         log("TF base_link->laser (%s): x=%.3f y=%.3f yaw=%.1f°"
             % (fuente, laser_tf[0][0], laser_tf[0][1], math.degrees(laser_tf[0][2])))
     core.other_publishers = count_others()
+    core.update_activity(time.monotonic())
     scan_nav_clients()                     # ROS-14: saber desde el inicio si se pueden mandar metas
     run(core.ready())
 
@@ -921,13 +1093,15 @@ def main(argv=None):
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             return tr.translation.x, tr.translation.y, yaw, frame
         return None
-    log(f"listo: topic={args.topic} dominio={domain} otros_publicadores={core.other_publishers}")
+    log(f"listo: topic={args.topic} dominio={domain} otros_publicadores={core.other_publishers} "
+        f"otro_activo={core.other_active} rutina={core.rutina}")
 
     period = 1.0 / args.rate_hz
     last_count = time.monotonic()
     try:
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.0)
+            for _ in range(SPIN_PER_CYCLE):    # spin_once atiende un solo callback por llamada
+                rclpy.spin_once(node, timeout_sec=0.0)
             now = time.monotonic()
             if now - last_count >= 1.0:
                 core.other_publishers = count_others()

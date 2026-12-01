@@ -204,6 +204,8 @@ def main(argv=None):
                         log(f"goal_result: {m.get('accepted')} {m.get('reason')}")
                     if m["t"] == "arm_result":
                         log(f"arm_result: {m.get('success')} {m.get('message')}")
+                    elif m["t"] == "stop_result":
+                        log(f"stop_result {m.get('target')}: {m.get('success')} {m.get('message')}")
                 if now - tel_log[0] >= 30.0:         # diagnóstico de telemetría cada 30 s
                     tel_log[0] = now
                     log(f"telemetría 30 s: odom={tel.get('odom', 0)} scan={tel.get('scan', 0)} "

@@ -39,6 +39,10 @@ class LinkStatus:
     gate_state: str | None = None
     motion_enabled: bool | None = None
     other_publishers: int = 0
+    other_active: bool | None = None   # ICD v1.7 (ROS-02): otro nodo publicó hace < 1 s; None = puente viejo
+    rutina: dict | None = None         # ICD v1.7 (ROS-16): ocupado, paso
+    cobot: dict | None = None          # ICD v1.7 (ROS-16): homing, en_trabajo, ocupado, paro_amr, q
+    stop_results: dict = field(default_factory=dict)   # ICD v1.7 (ROS-15): target -> (ok, msg, hora)
     dropped: int = 0
     watchdog: bool = False
     last_message: str = ""
@@ -58,3 +62,11 @@ class LinkStatus:
     # ICD v1.5: meta de Nav2 (solo lectura)
     nav: dict | None = None            # status, goal (x, y, yaw), path [(x, y)], remaining_m, eta_s
     nav_rx: float | None = None
+
+
+def motion_blocked(link):
+    """Los sticks no publican (ROS-02): otro nodo mueve el robot o la rutina del equipo está ocupada.
+    Con un puente anterior a la v1.7 (sin `other_active`) se usa el número de publicadores."""
+    if link.other_active is None:
+        return link.other_publishers > 0
+    return bool(link.other_active or (link.rutina and link.rutina.get("ocupado")))

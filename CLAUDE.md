@@ -17,8 +17,9 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   Probar SIEMPRE primero con `--domain 99` + `tools/gate_falso.py`; el dominio 37 solo con el equipo de acuerdo.
 - El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
   con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
-- ICD en **v1.6** (transporte SSH; 1.1 = ROS-10; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°; 1.4 = mapa, pose y batería, ROS-12; 1.5 = meta de Nav2, ROS-13; 1.6 = enviar metas, ROS-14).
-- ADR-0006 **aceptada**: la Deck ve y envía metas a Nav2, pero **el equipo tiene prioridad**: con Optix/RViz u otro cliente conectado o una meta ajena activa, la Deck no envía ni cancela nada (solo el paro B desarma el gate). Probar con `tools/nav2_falso.py` en el dominio 99.
+- ICD en **v1.7** (transporte SSH; 1.1 = ROS-10; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°; 1.4 = mapa, pose y batería, ROS-12; 1.5 = meta de Nav2, ROS-13; 1.6 = enviar metas, ROS-14; 1.7 = ROS-02 por actividad, rutina, paro del brazo ROS-15/16).
+- ADR-0006 **aceptada**: la Deck ve y envía metas a Nav2, pero **el equipo tiene prioridad**: con Optix/RViz u otro cliente conectado, la **rutina ocupada** o una meta ajena activa, la Deck no envía ni cancela nada (solo el paro B desarma el gate y congela el brazo). La rutina inactiva no bloquea (v1.7). Probar con `tools/nav2_falso.py` en el dominio 99.
+- ADR-0005 (modo brazo) **reactivada** el 2026-12-01 como propuesta: hay que rehacerla con `brazo_nxp`; nada que mueva el brazo sin acuerdo.
 - Mapa del equipo: `~/mapas/celda_v1.yaml` (241 × 223 a 5 cm, origen = zona INICIO) y `~/mapas/zonas.yaml`; solo se leen.
 - En la Deck hay iconos «Teleop AMR» (dominio 37) y «Teleop AMR (prueba, dominio 99)» (`deck/launcher/`); la app es de una sola instancia. Al desplegar código nuevo en la Deck no borrar `~/deck-teleop` con la app abierta. Lo que ya existe en la NUC está en `docs/nuc-relevamiento.md`.
 - Red de uso: **WiFi del Tec** (`nuc-tec`). La Deck tiene su llave `~/.ssh/id_ed25519_nuc` (ya en `authorized_keys`)
@@ -35,9 +36,12 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
 3. Fase 1 pendiente: latencia con el robot en movimiento. Decidir si la dirección por inclinación entra al esquema (ADR nueva).
 
 ## Datos y decisiones ya tomados
-- ⚠ **El brazo ya está montado sobre el AMR** (2026-11-29). Si se **desbloquea**, el brazo **cae sobre el
-  LiDAR**. Nunca llamar servicios `/cobot/*`, publicar en topics del brazo ni lanzar/detener `cobot_bridge`
-  o `brazo_nxp` (corre en otra computadora). Ante cualquier acción que pueda liberar el brazo, preguntar antes.
+- ⚠ **El brazo ya está montado sobre el AMR** (2026-11-29). Si se **suelta/desbloquea**, el brazo **cae sobre el
+  LiDAR**. Desde el 2026-12-01 ([ADR-0007](docs/decisiones/0007-paro-congela-brazo.md)) el paro B de la Deck
+  llama a **`/cobot/detener`** (congela y sostiene) y, con la rutina ocupada, a `/rutina/detener`. Fuera de eso,
+  lo más de solo lectura posible: **nunca** llamar `/cobot/rearmar`, `inicializar`, `homing`, `trabajo`,
+  `pinza_*`, publicar en `/cobot/cmd` ni lanzar/detener `brazo_nxp`/`rutina`, sin acuerdo del usuario y del
+  equipo. Ante cualquier acción que pueda soltar o mover el brazo, preguntar antes.
 - AMR **Tlaloc**, base **mecanum** (x, y, giro), nominal 1 m/s. NUC: Ubuntu 24.04, **ROS 2 Jazzy**,
   **`ROS_DOMAIN_ID=37`**, sin `twist_mux`. Cadena: `/cmd_vel_nav` → `motion_safety_gate` →
   `/tlaloc/cmd_vel_safe` → MQTT → firmware S32K344 (ver `docs/nuc-relevamiento.md`).
@@ -55,9 +59,9 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   no reiniciar ni detener sus nodos. Revisar primero en solo lectura; todo cambio debe ser reversible
   borrando `~/deck_teleop/` (ver ICD §1.3).
 - Solo se publica mientras el deadman está presionado; ráfaga de ceros de 0.5 s y luego
-  silencio para no bloquear Nav2 (ADR-0002). Sin `twist_mux` propio: si la NUC no lo tiene,
-  la teleop se usa con Nav2 detenido (`mapeo.launch.py`) y `bridge.py` no publica si ve otros
-  publicadores en `/cmd_vel_nav`. Nunca publicar en topics de otros nodos ni en el MQTT del equipo.
+  silencio para no bloquear Nav2 (ADR-0002). Sin `twist_mux` propio: `bridge.py` no publica si otro
+  nodo publicó en `/cmd_vel_nav` en el último segundo o la rutina está ocupada (ROS-02 rev. v1.7;
+  `ajuste_mesa` y `rutina` siempre tienen publicador). Nunca publicar en topics de otros nodos ni en el MQTT del equipo.
 - Mando: leer con la API **GameController** de SDL (`pygame._sdl2.controller`), no con índices crudos.
   Signos: `linear.x = −lefty`, `linear.y = −leftx`, `angular.z = −rightx`. No usar los botones traseros
   (`paddle1-4`): se presionan al sujetar la Deck. IMU solo con Steam cerrado. Volante por inclinación:

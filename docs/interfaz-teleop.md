@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.6** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería, 1.5 = meta de Nav2, 1.6 = enviar metas; compatibles con 1.0) |
+| Versión del documento | **1.7** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería, 1.5 = meta de Nav2, 1.6 = enviar metas, 1.7 = convivencia por actividad, rutina y paro del brazo; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -91,10 +91,17 @@ Deck ──SSH──► bridge.py ─► /cmd_vel_nav ─► motion_safety_gate 
 | `/tlaloc/disarm_motion` | `std_srvs/srv/Trigger` | **Llama** al recibir `estop` activo (B en la Deck) |
 | `/tlaloc/motion_state` | `std_msgs/msg/String` | **Lee** (`BLOCKED`/`ARMED`/`FAULT`) para reportarlo a la Deck |
 | `/tlaloc/motion_enabled` | `std_msgs/msg/Bool` | **Lee** para reportarlo a la Deck |
+| `/cmd_vel_nav` | `geometry_msgs/msg/Twist` | **Lee** (desde v1.7) para saber si otro nodo está moviendo el robot (ROS-02) |
+| `/rutina/estado` | `std_msgs/msg/String` (JSON) | **Lee** (desde v1.7): `ocupado` y `paso` de la rutina del equipo (ROS-16) |
+| `/cobot/estado` | `std_msgs/msg/String` | **Lee** (desde v1.7): estado del brazo de `brazo_nxp` (ROS-16) |
+| `/cobot/detener` | `std_srvs/srv/Trigger` | **Llama** (desde v1.7) al presionar B: congela y **sostiene** el brazo (ROS-15) |
+| `/rutina/detener` | `std_srvs/srv/Trigger` | **Llama** (desde v1.7) al presionar B, **solo si la rutina está ocupada** (ROS-15) |
 
 Precondiciones de uso (las pone el equipo, no este proyecto):
 - La base del robot corriendo: `mapeo.launch.py` (mapeo) o `robot.launch.py`.
-- **Nav2 detenido** y `teleop_tlaloc` cerrado: no hay multiplexor y todos publican en `/cmd_vel_nav`.
+- `teleop_tlaloc` cerrado. Desde v1.7 Nav2, `rutina`, `ajuste_mesa` y `optix_bridge` pueden estar
+  corriendo: la teleop solo se bloquea mientras alguno de ellos **está moviendo** el robot (ROS-02)
+  o la rutina está ocupada.
 
 ## 3. Canal
 
@@ -139,6 +146,17 @@ de los del gate (0.40 m/s, 0.70 rad/s), porque superarlos provoca FAULT.
 - `active: true` ⇒ `bridge.py` publica cero, llama a `/tlaloc/disarm_motion` e ignora `cmd` hasta recibir `arm`.
 - Se envía al cambiar de estado y **una vez al inicio de cada sesión** (tras `ready`).
 
+Desde v1.7, campo opcional `freeze_arm` ([ADR-0007](decisiones/0007-paro-congela-brazo.md)):
+```json
+{"v":2,"t":"estop","stamp":1763680000.123,"active":true,"freeze_arm":true}
+```
+- `freeze_arm: true` ⇒ además, `bridge.py` congela el brazo (`/cobot/detener`) y, si la rutina está
+  ocupada, la detiene (`/rutina/detener`). Responde con `stop_result` (§4.14). Ver ROS-15.
+- La Deck lo pone en `true` **solo en el `estop` que corresponde a presionar B** (hasta 3 s después,
+  si el enlace no estaba listo). El reenvío al inicio de cada sesión va sin `freeze_arm`, para que
+  reconectarse con el paro enclavado no vuelva a detener la rutina del equipo.
+- Ausente o `false` ⇒ comportamiento de la v1.6.
+
 ### 4.3 Deck → NUC: `arm`
 ```json
 {"v":2,"t":"arm","stamp":1763680000.123}
@@ -167,6 +185,16 @@ Si `gate_state` es `null`, la base del robot no está corriendo.
 {"v":2,"t":"state","last_seq":42,"estop":false,"watchdog":false,"dropped":3,"gate_state":"ARMED","motion_enabled":true,"other_publishers":0}
 ```
 `dropped` = comandos atrasados descartados (§6, punto 4). Sirve para diagnosticar el WiFi.
+
+Desde v1.7, `ready` y `state` agregan `other_active` y `state` agrega la rutina y el brazo (ROS-02, ROS-16):
+```json
+{"…":"…","other_active":false,"rutina":{"ocupado":false,"paso":"LIBRE"},"cobot":{"homing":true,"en_trabajo":true,"ocupado":false,"paro_amr":false,"q":[0.0,-27.0,-2.1,0.0]}}
+```
+| Campo | Notas |
+|---|---|
+| `other_active` | `true` si en el último segundo llegó a `/cmd_vel_nav` un mensaje que no publicó el puente. Es lo que bloquea los sticks (ROS-02); `other_publishers` queda solo como dato |
+| `rutina` | De `/rutina/estado`; `null` si no hay mensaje en 2 s (la rutina no corre) |
+| `cobot` | De `/cobot/estado` (`q` en grados, `null` sin homing); `null` si no hay mensaje en 3 s |
 
 Desde v1.4, `state` agrega la **batería** del AMR (de `battery_monitor` del equipo; `null` si no hay dato):
 ```json
@@ -264,12 +292,21 @@ Desde v1.6, `nav` agrega quién manda y si la Deck puede mandar ([ADR-0006](deci
 {"v":2,"t":"goal_result","id":3,"accepted":false,"reason":"Optix conectado"}
 ```
 
+### 4.14 NUC → Deck: `stop_result` — desde v1.7
+Respuesta a cada servicio llamado por un `estop` con `freeze_arm` (ROS-15):
+```json
+{"v":2,"t":"stop_result","target":"cobot","success":true,"message":"Detenido con ! (ejes sostenidos)"}
+{"v":2,"t":"stop_result","target":"rutina","success":true,"message":"Rutina detenida (base desarmada, brazo congelado)"}
+```
+`target` es `cobot` o `rutina`. Si el servicio no existe (p. ej. `brazo_nxp` no corre),
+`success` es `false` y `message` lo dice. La Deck lo muestra; no reintenta.
+
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
 |---|---|
 | ROS-01 | Watchdog: si no llega `cmd` en **≤ 300 ms** mientras el último `cmd` no fue cero, publicar velocidad cero. Debe ser menor que el `cmd_timeout_s` del gate (0.5 s) para que una caída del WiFi **detenga** el robot sin provocar FAULT. |
-| ROS-02 | Convivencia: no hay multiplexor. Al arrancar y cada segundo, contar los publicadores de `/cmd_vel_nav` distintos de sí mismo; si hay alguno (Nav2, `teleop_tlaloc`, `optix_bridge`), **no publicar** `cmd`, avisarlo en `ready`/`state` y seguir así hasta que no haya otros. |
+| ROS-02 | Convivencia (rev. v1.7): no hay multiplexor. El puente se suscribe a `/cmd_vel_nav` y descarta los mensajes que él mismo publicó (mismos valores, publicados hace < 1 s). Si en el **último segundo** llegó otro mensaje (Nav2, `rutina`, `ajuste_mesa`, `optix_bridge`, `teleop_tlaloc`…), o si la rutina está ocupada (ROS-16), **no publica** `cmd`; si estaba moviendo, publica un cero y para. Lo avisa con `other_active` en `ready`/`state`. Tener publicadores conectados pero callados **no** bloquea (`ajuste_mesa` y `rutina` siempre lo están); su número sigue en `other_publishers` como dato. Antes de la v1.7 bastaba con que existiera otro publicador. |
 | ROS-03 | `estop.active == true` ⇒ publicar cero, llamar a `/tlaloc/disarm_motion` e ignorar `cmd` hasta un `arm`. Nunca publicar en `/tlaloc/estop` (es del firmware). |
 | ROS-04 | EOF en stdin o error de lectura ⇒ publicar cero (varias veces, p. ej. 0.3 s) y salir. No desarma el gate: al reconectar hace falta Start de todos modos (`arm` es explícito). |
 | ROS-05 | Descartar mensajes con `v` o `t` desconocidos, o JSON inválido, y registrarlos en stderr. |
@@ -281,7 +318,9 @@ Desde v1.6, `nav` agrega quién manda y si la Deck puede mandar ([ADR-0006](deci
 | ROS-11 | **Telemetría de solo lectura** (v1.2): se suscribe a `/odom` y `/scan` (QoS de sensores, *best effort*) y lee la TF `base_link → laser` una vez al arrancar (si no está, usa 0.185 m / +90° y lo avisa). Envía `odom` a ≤ 10 Hz y `scan` a ≤ 5 Hz; si no hay datos, no envía nada. No publica nada. Se desactiva con `--no-telemetry`. |
 | ROS-12 | **Mapa, pose y batería de solo lectura** (v1.4): lee el mapa (`--map`, por defecto el `.yaml` más reciente de `~/mapas/`) y `~/mapas/zonas.yaml` **sin modificarlos**; se suscribe a `/tlaloc/battery` y `/tlaloc/battery_level`; consulta las TF `map → base_link` / `odom → base_link`. No publica nada. Se desactiva con `--no-telemetry`. |
 | ROS-13 | **Meta de Nav2 de solo lectura** (v1.5): se suscribe a `/plan` y al estado y *feedback* de `navigate_to_pose`; no envía ni cancela metas. `nav2_msgs`/`action_msgs` son opcionales: si no están instalados, no hay `nav`. Se desactiva con `--no-telemetry`. |
-| ROS-14 | **Metas desde la Deck sin interrumpir al equipo** (v1.6): `goal_check` usa `compute_path_to_pose` (no mueve el robot); `goal_send` usa `navigate_to_pose` **solo** si no hay otro cliente de esa acción conectado (nodos suscritos a `/navigate_to_pose/_action/status`, sin contar el puente, `bt_navigator` ni `waypoint_follower`) y no hay meta ajena activa; si no, responde `accepted: false` con el motivo. Solo cancela sus propias metas: con `goal_cancel`, con `estop.active` y al cerrarse la sesión (ROS-04). El `estop` sigue desarmando el gate aunque la meta sea ajena (seguridad). |
+| ROS-14 | **Metas desde la Deck sin interrumpir al equipo** (v1.6): `goal_check` usa `compute_path_to_pose` (no mueve el robot); `goal_send` usa `navigate_to_pose` **solo** si no hay otro cliente de esa acción conectado (nodos suscritos a `/navigate_to_pose/_action/status`, sin contar el puente, `bt_navigator` ni `waypoint_follower`) y no hay meta ajena activa; si no, responde `accepted: false` con el motivo. Solo cancela sus propias metas: con `goal_cancel`, con `estop.active` y al cerrarse la sesión (ROS-04). El `estop` sigue desarmando el gate aunque la meta sea ajena (seguridad). **Rev. v1.7:** el nodo `rutina` del equipo siempre es cliente de la acción, así que no bloquea por existir: bloquea si está **ocupada** (`/rutina/estado`), o si es cliente y no hay estado en 2 s (no se sabe qué hace). `optix_bridge` conectado bloquea siempre; cualquier otro cliente (RViz, otra computadora), también. |
+| ROS-15 | **Paro que congela el brazo** (v1.7, [ADR-0007](decisiones/0007-paro-congela-brazo.md)): con `estop.active` y `freeze_arm: true`, además de ROS-03 llama a `/cobot/detener` (congela y **sostiene** los ejes; nunca los suelta) y, si la rutina está ocupada, a `/rutina/detener` (cancela su meta, desarma la base y congela el brazo). Responde `stop_result` por cada uno. Del brazo **solo** llama a `/cobot/detener`: **nunca** a `/cobot/rearmar`, `inicializar`, `homing`, `trabajo`, `pinza_*` ni publica en `/cobot/cmd`; el rearme del brazo lo hace el equipo. Start en la Deck solo rearma la base. Ni el watchdog ni el cierre de la sesión (ROS-01, ROS-04) tocan el brazo. |
+| ROS-16 | **Rutina y brazo de solo lectura** (v1.7): se suscribe a `/rutina/estado` y `/cobot/estado` y los reporta en `state`. No llama a ningún otro servicio de la rutina ni del brazo. |
 
 ## 6. Comportamiento temporal
 
@@ -303,7 +342,8 @@ Desde v1.6, `nav` agrega quién manda y si la Deck puede mandar ([ADR-0006](deci
 - [x] Autenticación/cifrado: los da SSH con llave (§1.3).
 - [x] Límites físicos: los fija el gate del equipo (0.40 m/s, 0.70 rad/s); límites de teleop en ADR-0003.
 - [x] Versión de ROS 2 (`jazzy`), `ROS_DOMAIN_ID` (`37`), `twist_mux` (no existe), topic (`/cmd_vel_nav`) y tipo (`Twist`) — [relevamiento](nuc-relevamiento.md).
-- [x] Convivencia con Nav2: sin mux; se usa con `mapeo.launch.py` y Nav2 detenido, y `bridge.py` no publica si detecta otros publicadores (ROS-02).
+- [x] Convivencia con Nav2: sin mux; `bridge.py` no publica mientras otro nodo esté publicando en `/cmd_vel_nav` o la rutina esté ocupada (ROS-02 rev. v1.7; antes bastaba con que hubiera otro publicador).
+- [ ] Avisar al equipo (v1.7) que el paro B de la Deck llama a `/cobot/detener` y, con la rutina ocupada, a `/rutina/detener` (ADR-0007).
 - [x] El equipo **confirmó** (2026-11-27) que la teleop entra por `/cmd_vel_nav` y usa `/tlaloc/arm_motion` y `/tlaloc/disarm_motion`.
 - [x] Red de uso: **WiFi del Tec** (`nuc-tec`).
 - [x] ~~Tailscale como respaldo~~ → **descartado** (la NUC está en otra tailnet). Solo red Tec.
@@ -328,3 +368,4 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 1.4 | 2026-11-28 | Mapa (`map`, §4.9), pose en el mapa (`pose`, §4.10) y batería en `state` (§4.6); ROS-12. Compatible: tipos y campos nuevos. |
 | 1.5 | 2026-11-28 | Mensaje `nav` (§4.11): meta, ruta, estado, distancia y tiempo restantes de Nav2, solo lectura; ROS-13. Envío de metas: propuesta en ADR-0006 parte B (aún no en el ICD). |
 | 1.6 | 2026-11-28 | Enviar metas desde la Deck (§4.12–4.13, ROS-14): verificar ruta, enviar y cancelar las propias; `nav` agrega `owner`, `can_send`, `blocked_reason` y `clients`. **La Deck nunca interrumpe a otro cliente** (Optix, RViz…); el paro sigue desarmando el gate. |
+| 1.7 | 2026-12-01 | Ajuste a los nodos nuevos del equipo (`ajuste_mesa`, `rutina`, `brazo_nxp`; [relevamiento](nuc-relevamiento.md#cambios-del-equipo-al-2026-12-01)). **ROS-02 por actividad**: solo bloquea si otro nodo publica en el último segundo o la rutina está ocupada (`other_active`). **ROS-14**: la rutina inactiva ya no bloquea las metas. **ROS-15**: `estop` con `freeze_arm` congela el brazo (`/cobot/detener`) y detiene la rutina si está ocupada; mensaje `stop_result` (§4.14) ([ADR-0007](decisiones/0007-paro-congela-brazo.md)). **ROS-16**: `state` agrega `rutina` y `cobot` (solo lectura). Compatible: campos y tipos nuevos. |

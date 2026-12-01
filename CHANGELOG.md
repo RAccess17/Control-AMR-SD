@@ -2,6 +2,15 @@
 
 ## [No publicado]
 ### Añadido
+- **ICD v1.7: adaptación a los nodos nuevos del equipo** (`ajuste_mesa`, `rutina`, `brazo_nxp`, cámara; ver `docs/nuc-relevamiento.md`):
+  - **ROS-02 por actividad.** Los sticks solo se bloquean si otro nodo **publicó** en `/cmd_vel_nav` en el último segundo, o si la rutina del equipo está ocupada. Antes bastaba con que existiera un publicador, y `ajuste_mesa`/`rutina` siempre tienen uno. El puente distingue su propio eco. Campo nuevo `other_active`.
+  - **ROS-14.** La rutina inactiva ya no bloquea las metas de la Deck. Ocupada, sin estado o con Optix conectado, sí las bloquea.
+  - **ROS-15, [ADR-0007](docs/decisiones/0007-paro-congela-brazo.md).** Al presionar B, la Deck manda `estop` con `freeze_arm`. El puente llama a `/cobot/detener` (congela y sostiene el brazo) y, si la rutina está ocupada, a `/rutina/detener`. Responde con `stop_result`. Reconectarse con el paro enclavado no vuelve a detener nada. Del brazo solo se usa `/cobot/detener`.
+  - **ROS-16.** `state` agrega la rutina (`ocupado`, `paso`) y el brazo (`homing`, `en_trabajo`, `ocupado`, `paro_amr`, `q`). La Deck los muestra en la sección Conexión, junto con el resultado del paro.
+- ADR-0005 (modo brazo) **reactivada** como propuesta, con la actualización de `brazo_nxp` y la cámara.
+- `tools/rutina_brazo_falsos.py` y `tools/prueba_v17.py`: prueba integrada de la v1.7 en el dominio 99 (13/13 OK, `docs/pruebas/2026-12-01-v17-dominio99.md`).
+- `docs/nuc-relevamiento.md`: cambios del equipo al 2026-12-01.
+
 - `docs/hallazgos-para-el-equipo.md`: problemas del sistema del equipo vistos en las pruebas (H-01: el MCU reporta la batería como inválida, `batt_ok: false`/`batt_mV: 0`, desde que se montó el brazo; H-02: cortes del enlace MCU ⇄ MQTT). Regla de seguridad en CLAUDE.md: el brazo está montado y no se debe desbloquear.
 - **Meta de Nav2 en la Deck (ICD v1.5, ROS-13, ADR-0006 parte A):** el puente lee la ruta (`/plan`) y el estado/feedback de `navigate_to_pose` (solo lectura) y la Deck dibuja la ruta y la meta en el minimapa y en el mapa completo, con estado, distancia y tiempo restantes.
 - **Enviar metas a Nav2 desde la Deck (ADR-0006 parte B, ICD v1.6, ROS-14):** en el mapa completo se toca el destino (arrastrar fija el rumbo); validación en la Deck (dentro del mapa, huella libre de 0.41 m) y en la NUC (`compute_path_to_pose`, sin mover el robot); ventana de confirmación (A confirma, X cancela, 15 s). **La Deck nunca interrumpe a otro cliente** (Optix, RViz…) ni cancela metas ajenas; el paro B sigue desarmando el gate. X cancela la meta propia; también se cancela al cerrar la sesión.
@@ -37,6 +46,7 @@
 - ADR-0003: límites de velocidad y aceleración de la teleoperación (nominal del AMR: 1 m/s).
 
 ### Cambiado
+- Regla del brazo montado (CLAUDE.md): ya no es "nunca tocar `/cobot/*`". Ahora es: del brazo solo `/cobot/detener` (paro B). Nunca rearmar, inicializar, mover ni la pinza, sin acuerdo.
 - La barra de estado es **igual en la vista normal y en el mapa** (misma fuente y posición; se reduce sola si no cabe). Cuando Nav2 u otro programa controla el robot ya no pide «mantén LB»: dice «Navegando (Nav2)» o «Sticks bloqueados». El paro sigue teniendo prioridad.
 - Botón **(i)** junto a «Salir» con un tutorial de 4 páginas (controles, pantalla, mapa y destinos, seguridad); tocar avanza, tocar a la izquierda retrocede, (i) o X cierran.
 - Textos de la pantalla recortados para que no se salgan de su sección (Conexión en tres líneas cortas, sin «puente listo», sin la leyenda de colores del radar —ahora en el tutorial— y un solo «Sin datos del robot»).

@@ -6,7 +6,7 @@ la evidencia y qué conviene revisar.
 
 | # | Fecha | Hallazgo | Estado |
 |---|---|---|---|
-| H-01 | 2026-11-29 | El MCU reporta la batería como inválida (`batt_ok: false`, `batt_mV: 0`) | **Abierto** |
+| H-01 | 2026-11-29 | El MCU reporta la batería como inválida (`batt_ok: false`, `batt_mV: 0`) | **Por confirmar**: el 2026-12-01 volvió a leer 23.60 V |
 | H-02 | 2026-11-27 | Cortes breves del enlace MCU ⇄ MQTT (IMU y estado del paro) que dejan el gate en FAULT | Abierto |
 
 ---
@@ -45,6 +45,11 @@ battery_monitor: Bateria OK: 24.98 V (4.16 V/celda)
 3. **INA226 sin alimentación o dañado.**
 
 Prueba sugerida: desde el firmware, comprobar si el INA226 responde por I²C y qué valor crudo entrega.
+
+### Actualización 2026-12-01
+Al lanzar `robot.launch.py` a las 13:57, `battery_monitor` leyó `Bateria OK: 23.60 V (3.93 V/celda)
+[antes SIN_DATO]`. No sabemos si el equipo cambió algo (cableado o firmware). Conviene confirmarlo
+antes de cerrar el hallazgo.
 
 ### Impacto
 - Sin dato de batería, `battery_monitor` nunca pasa a `BAJA`/`CRITICA`: **no habrá aviso de batería baja**

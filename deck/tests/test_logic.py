@@ -154,8 +154,61 @@ def test_estop_cero_y_mensaje():
 def test_otros_publicadores_bloquean():
     c = Controller(config.load(None))
     link = armed_link()
-    link.other_publishers = 1
+    link.other_publishers = 1                   # puente anterior a la v1.7 (sin other_active)
     assert cmds(c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)) == []
+
+
+def test_v17_bloqueo_por_actividad_y_rutina():
+    c = Controller(config.load(None))
+    link = armed_link()
+    link.other_publishers, link.other_active = 2, False     # publicadores callados: no bloquean
+    assert cmds(c.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05))
+    c2 = Controller(config.load(None))
+    link.other_active = True
+    assert cmds(c2.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)) == []
+    c3 = Controller(config.load(None))
+    link.other_active, link.rutina = False, {"ocupado": True, "paso": "AGARRANDO"}
+    assert cmds(c3.tick(gp(ly=-1.0, buttons=["leftshoulder"]), link, 0.0, 0.05)) == []
+
+
+def test_b_nuevo_congela_el_brazo_y_el_reenvio_no():
+    c = Controller(config.load(None))
+    link = armed_link()
+    c.tick(gp(), link, 0.0, 0.05)                               # estop false al inicio de sesión
+    out = c.tick(gp(buttons=["b"]), link, 0.05, 0.05)
+    est = [m for m in out if m["t"] == "estop"]
+    assert est[0]["active"] is True and est[0]["freeze_arm"] is True
+    c.reset_session()                                           # reconexión con el paro enclavado
+    out = c.tick(gp(), link, 10.0, 0.05)
+    est = [m for m in out if m["t"] == "estop"]
+    assert est[0]["active"] is True and "freeze_arm" not in est[0]
+
+
+def test_b_sin_enlace_congela_solo_si_vuelve_pronto():
+    c = Controller(config.load(None))
+    link = LinkStatus(connected=True, ready=False)
+    c.tick(gp(buttons=["b"]), link, 0.0, 0.05)
+    link.ready = True
+    est = [m for m in c.tick(gp(), link, 1.0, 0.05) if m["t"] == "estop"]
+    assert est[0].get("freeze_arm") is True
+    c2 = Controller(config.load(None))
+    link.ready = False
+    c2.tick(gp(buttons=["b"]), link, 0.0, 0.05)
+    link.ready = True
+    est = [m for m in c2.tick(gp(), link, 5.0, 0.05) if m["t"] == "estop"]
+    assert "freeze_arm" not in est[0]
+
+
+def test_apply_v17_state_y_stop_result():
+    link = LinkStatus()
+    protocol.apply({"v": 2, "t": "state", "other_publishers": 2, "other_active": False,
+                    "rutina": {"ocupado": False, "paso": "LIBRE"},
+                    "cobot": {"homing": True, "en_trabajo": True, "ocupado": False,
+                              "paro_amr": False, "q": [0, -27, -2.1, 0]}}, link, now=0.0)
+    assert link.other_active is False and link.rutina["paso"] == "LIBRE" and link.cobot["homing"]
+    m = protocol.decode('{"v":2,"t":"stop_result","target":"cobot","success":true,"message":"ok"}')
+    protocol.apply(m, link, now=1.0)
+    assert link.stop_results["cobot"] == (True, "ok", 1.0)
 
 
 def test_seq_creciente_y_reinicio_de_sesion():
@@ -440,3 +493,19 @@ def test_texto_de_estado_con_sticks_bloqueados():
     link.nav = None
     assert estado_barra("NO_DEADMAN", link)[0] == "Sticks bloqueados"
     assert estado_barra("ESTOP", link)[0].startswith("PARO")              # el paro siempre manda
+
+
+def test_textos_v17_rutina_brazo_y_paro():
+    from deck_teleop.textos import aviso_paro_brazo, estado_barra, linea_brazo_rutina
+    link = LinkStatus(connected=True, ready=True)
+    link.other_publishers, link.other_active = 2, False
+    assert estado_barra("NO_DEADMAN", link)[0] == "Detenido: mantén LB para mover"
+    link.rutina = {"ocupado": True, "paso": "AGARRANDO"}
+    assert estado_barra("NO_DEADMAN", link)[0] == "Rutina del equipo en curso"
+    link.cobot = {"homing": True, "en_trabajo": True, "ocupado": False, "paro_amr": False}
+    assert linea_brazo_rutina(link) == "Brazo: en trabajo · Rutina: AGARRANDO"
+    link.stop_results = {"cobot": (True, "ok", 0.0), "rutina": (True, "ok", 0.0)}
+    assert aviso_paro_brazo(link, 1.0) == ("Paro: brazo congelado y rutina detenida", "verde")
+    link.stop_results = {"cobot": (False, "servicio no disponible", 0.0)}
+    assert aviso_paro_brazo(link, 1.0)[1] == "rojo"
+    assert aviso_paro_brazo(link, 20.0) is None

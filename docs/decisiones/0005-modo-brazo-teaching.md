@@ -1,13 +1,28 @@
 # ADR-0005: Modo brazo / teaching con la Steam Deck
 
-- Estado: **Propuesta** (pendiente de revisar con el equipo del brazo). **En pausa:** por decisión del
-  usuario (2026-11-27) primero se termina el control de la base; el brazo va después.
+- Estado: **Propuesta, reactivada** (usuario, 2026-12-01). Del 2026-11-27 al 2026-12-01 estuvo en pausa
+  para terminar primero el control de la base. Falta revisarla con el equipo del brazo.
 - Fecha: 2026-11-27
 - Relacionadas: [ADR-0002](0002-deadman-y-no-bloquear-autonomia.md) (deadman/e-stop),
   [ADR-0004](0004-transporte-ssh.md) (SSH), [relevamiento del brazo](../nuc-relevamiento.md#brazo-tlaloc_cobot-revisado-el-2026-11-27-solo-lectura),
   [prueba del mando e IMU](../pruebas/2026-11-27-mando-deck.md)
 
-## Contexto
+## Actualización 2026-12-01 (reactivación)
+El equipo cambió el puente del brazo (ver [relevamiento](../nuc-relevamiento.md#cambios-del-equipo-al-2026-12-01)).
+Esto cambia varias premisas de abajo:
+- **`brazo_nxp` reemplaza a `cobot_bridge`.** Ahora el firmware de la NXP hace la cinemática, la revisión
+  de choques, el homing (Hall) y la pinza. Servicios: `inicializar`, `homing`, `trabajo`, `pinza_abrir`,
+  `pinza_cerrar`, `detener`, `rearmar`. Mide `/cobot/joint_states` y publica `/cobot/en_trabajo` y `/cobot/estado`.
+- Ya existe un canal de texto `/cobot/cmd` para mover a ángulos (`q …`). Solo funciona con
+  `permitir_cmd_texto:=true` y lo usa la `rutina`. Podría servir para "ir a un punto", pero es del
+  equipo: usarlo desde la Deck requiere su acuerdo.
+- Hay una **cámara** (Brio 100) en el brazo, usada por la rutina para corregir el agarre. Esto acerca la
+  variante experimental **A** (marcador visual), que antes no tenía cámara.
+- **El brazo está montado.** Si se suelta, cae sobre el LiDAR. El paro de la Deck ya lo **congela**
+  ([ADR-0007](0007-paro-congela-brazo.md)). Cualquier comando que **mueva** el brazo desde la Deck
+  sigue prohibido hasta que el equipo y el usuario aprueben esta ADR.
+
+## Contexto (original, 2026-11-27)
 - El AMR es un **MoMA**: base mecanum + brazo articulado de **4 GDL** (`tlaloc_cobot`).
   `q1` gira la base del brazo (±90°, solo hacia el frente), luego hombro, codo y cabeceo de la pinza.
   Alcance ≈ 1.0 m. Espacio de tarea `[x, y, z, φ]` en el marco 0 del brazo.
@@ -69,7 +84,7 @@
 | Elegir un punto guardado | D-pad arriba/abajo |
 | Borrar el punto elegido | X mantenido 1 s |
 | **Ir al punto elegido** | **A**, solo con **LB (deadman) presionado**; si se suelta LB durante el movimiento ⇒ `/cobot/detener` |
-| Paro | **B** ⇒ `/cobot/detener` + desarmar la base; se libera con Start (`/cobot/rearmar` y arme de la base) |
+| Paro | **B** ⇒ `/cobot/detener` + desarmar la base (ya implementado en [ADR-0007](0007-paro-congela-brazo.md)). Rearmar el brazo (`/cobot/rearmar`) desde la Deck: **pendiente de acordar**; hoy lo hace el equipo |
 
 - Los puntos se guardan en el **marco 0 del brazo** (no en el mapa: la base se mueve), en un archivo
   de la Deck (p. ej. `~/.config/deck-teleop/puntos.json`).
@@ -112,7 +127,9 @@ Reglas para el experimental:
 - (−) El ICD tendrá que crecer (mensajes de modo, cursor, puntos, `ir_a_punto`): se haría en una versión aparte.
 
 ## Pendientes
-- [ ] Revisar esta propuesta con el usuario y con quien desarrolla `tlaloc_cobot`.
+- [ ] Revisar esta propuesta con el usuario y con quien desarrolla `brazo_nxp` (antes `tlaloc_cobot`).
+- [ ] Rehacer la propuesta con `brazo_nxp`: ¿"ir a punto" por un servicio nuevo del equipo o por `/cobot/cmd`?
+- [x] Paro del brazo desde la Deck: [ADR-0007](0007-paro-congela-brazo.md) (2026-12-01).
 - [ ] Acordar con el equipo el servicio "ir a punto" (nombre, tipo, respuesta, tiempos).
 - [ ] Cómo validar la vista previa con su cinemática sin modificarla: importar `cinematica.py`
       desde su `src` (solo lectura) o pedirles un servicio de validación.

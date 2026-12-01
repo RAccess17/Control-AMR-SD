@@ -10,7 +10,7 @@ Tareas:
 - [x] Esquema de control acordado (dos sticks, LB deadman, B e-stop).
 - [x] ~~Consultar el broker MQTT de la NUC~~ → se cambia a transporte **SSH** para no tocar la NUC ([ADR-0004](decisiones/0004-transporte-ssh.md), ICD v0.2).
 - [x] Revisar la NUC encendida (solo lectura) → [relevamiento](nuc-relevamiento.md), ICD v0.3.
-- [x] Convivencia con Nav2: sin mux; uso con `mapeo.launch.py` y Nav2 detenido (ROS-02).
+- [x] Convivencia con Nav2: sin mux; la teleop solo se bloquea mientras otro nodo publica o la rutina está ocupada (ROS-02 rev. v1.7).
 - [x] El equipo confirmó el uso de `/cmd_vel_nav` y de los servicios de arme/desarme del gate.
 - [x] Red de uso: WiFi del Tec. Llave SSH de la Deck generada y autorizada (ICD v0.4).
 - [x] Límites del AMR: nominal 1 m/s; sin aceleración máxima especificada → valores propuestos en [ADR-0003](decisiones/0003-limites-velocidad-aceleracion.md).
@@ -53,7 +53,8 @@ Objetivo: comprobar lo que podría bloquear el proyecto antes de invertir en él
 
 ## Fase 4 — Mejoras opcionales
 Telemetría en la Deck (RF-10), perfiles de velocidad, interfaz gráfica.
-- [ ] Modo brazo / teaching (RF-12, [ADR-0005](decisiones/0005-modo-brazo-teaching.md), propuesta): depende de que el equipo agregue a `cobot_bridge` un servicio "ir a punto".
+- [x] Paro B congela el brazo y detiene la rutina ocupada ([ADR-0007](decisiones/0007-paro-congela-brazo.md), ICD v1.7). Falta prueba en vivo con el equipo.
+- [ ] Modo brazo / teaching (RF-12, [ADR-0005](decisiones/0005-modo-brazo-teaching.md), propuesta **reactivada** 2026-12-01): rehacerla con `brazo_nxp`; "ir a punto" requiere acuerdo con el equipo.
 
 ## Riesgos
 
@@ -66,7 +67,7 @@ Telemetría en la Deck (RF-10), perfiles de velocidad, interfaz gráfica.
 | El equipo cambia topics, límites o el gate | Medio | Relevamiento fechado; revisar el ICD antes de cada uso (`ready` muestra topic y estado del gate) |
 | Steam Input remapea el mando | Medio | Mapa configurable + `--probe` |
 | WiFi del laboratorio con latencia/pérdidas | Alto | Watchdog en `bridge.py`, se detiene con EOF |
-| La teleop interfiere con Nav2 | Medio | Usar con Nav2 detenido; `bridge.py` no publica si hay otros publicadores (ROS-02) |
+| La teleop interfiere con Nav2 | Medio | `bridge.py` no publica mientras otro nodo publica en `/cmd_vel_nav` ni con la rutina ocupada (ROS-02) |
 | La Deck y la NUC no coinciden en la misma red | Medio | Definir la red en la Fase 0; alias SSH por red |
 
 ## Forma de trabajo
