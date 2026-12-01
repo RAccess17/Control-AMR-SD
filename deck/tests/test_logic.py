@@ -259,6 +259,8 @@ def test_lo_que_envia_la_deck_lo_acepta_el_puente():
     core.on_arm_result(True, "ok")
     acts = core.process_lines([protocol.encode(protocol.cmd(0, VelocityCommand(0.1, 0.0, -0.2)))], 0.1)
     assert ("publish", (0.1, 0.0, -0.2)) in acts
+    acts = core.process_lines([protocol.encode(protocol.camera(True, 3, 320))], 0.2)   # ICD v1.8
+    assert ("camera", True) in acts and core.camera_fps == 3 and core.camera_max_w == 320
 
 
 # ---------------------------------------------------------------- telemetría (ICD v1.2)
@@ -509,3 +511,104 @@ def test_textos_v17_rutina_brazo_y_paro():
     link.stop_results = {"cobot": (False, "servicio no disponible", 0.0)}
     assert aviso_paro_brazo(link, 1.0)[1] == "rojo"
     assert aviso_paro_brazo(link, 20.0) is None
+
+
+# ---------------------------------------------------------------- cámara (ICD v1.8)
+def test_protocolo_camera_e_image():
+    import base64 as b64
+    m = protocol.camera(True, 3, 320)
+    assert m["t"] == "camera" and m["on"] is True and m["fps"] == 3 and m["max_w"] == 320
+    assert "fps" not in protocol.camera(False)
+    link = LinkStatus()
+    img = protocol.decode(json.dumps({"v": 2, "t": "image", "seq": 4, "w": 320, "h": 180, "fmt": "jpeg",
+                                      "age_ms": 90, "data": b64.b64encode(b"jpeg").decode()}))
+    protocol.apply(img, link, now=5.0)
+    assert link.image == (4, 320, 180, b"jpeg", 90.0) and link.image_rx == 5.0
+    protocol.apply({"v": 2, "t": "state", "camera": {"available": True, "on": True}}, link, now=5.0)
+    assert link.camera["available"] is True
+
+
+def test_ciclo_de_vistas():
+    from deck_teleop.textos import siguiente_vista
+    assert [siguiente_vista(v) for v in ("general", "amr", "cobot")] == ["amr", "cobot", "general"]
+
+
+def test_pedido_de_camara_por_vista():
+    from deck_teleop.textos import pedido_camara
+    assert pedido_camara(True, True, "general", 3, 2) == (True, 2)    # miniatura
+    assert pedido_camara(True, True, "cobot", 3, 2) == (True, 3)      # en grande
+    assert pedido_camara(True, True, "amr", 3, 2) == (False, None)    # navegación: WiFi libre
+    assert pedido_camara(True, False, "general", 3, 2) == (False, None)
+    assert pedido_camara(False, True, "general", 3, 2) == (False, None)
+
+
+def test_estado_de_la_camara():
+    from deck_teleop.textos import estado_camara
+    link = LinkStatus(connected=True, ready=True)
+    link.camera = {"available": False, "on": True}
+    assert estado_camara(link, 0.0)[0].startswith("Cámara del equipo apagada")
+    link.camera = {"available": True, "on": True}
+    assert estado_camara(link, 0.0)[1] == "gris"                # esperando imagen
+    link.image, link.image_rx = (1, 320, 180, b"x", 100.0), 10.0
+    texto, tono, edad = estado_camara(link, 10.2)
+    assert tono == "verde" and abs(edad - 0.3) < 1e-6
+    assert estado_camara(link, 11.5)[1] == "rojo"               # > 1 s: congelada
+
+
+def test_config_camara():
+    cfg = config.load(None)
+    assert cfg.ui.camera and cfg.ui.camera_fps == 3 and cfg.ui.camera_fps_mini == 2
+    assert cfg.ui.camera_max_w == 320
+    with pytest.raises(ValueError):
+        config.from_dict({"ui": {"camera_fps": 9}})
+
+
+# ---------------------------------------------------------------- gemelo del cobot (ICD v1.9, ADR-0009)
+# Referencias calculadas el 2026-12-01 con `puntos_plano` / `fk_cobot` del equipo (tlaloc_cobot/cinematica.py)
+REF_COBOT = [
+    ([0, -33.2, -16.9, -11.3], [(0.0, 0.1799), (0.3922, 0.3235), (0.0197, 0.3988), (0.2397, 0.3983)],
+     (0.2397, -0.0755, 0.3983)),
+    ([0, -29.8, -2.1, 0], [(0.0, 0.1799), (0.4, 0.3), (0.02, 0.3002), (0.24, 0.3001)], (0.24, -0.0755, 0.3001)),
+    ([45, -90, -120, 30], [(0.0, 0.1799), (0.0946, 0.5867), (-0.1083, 0.908), (-0.0996, 0.6882)],
+     (-0.017, -0.1238, 0.6882)),
+    ([-60, -10, -200, -90], [(0.0, 0.1799), (0.417, 0.1574), (0.7175, -0.0751), (0.5829, -0.2491)],
+     (0.2261, -0.5426, -0.2491)),
+]
+
+
+@pytest.mark.parametrize("q,plano,tcp", REF_COBOT)
+def test_cinematica_igual_a_la_del_equipo(q, plano, tcp):
+    from deck_teleop import cobot
+    for (r, z), (rr, zr) in zip(cobot.puntos_plano(q), plano):
+        assert abs(r - rr) < 1e-3 and abs(z - zr) < 1e-3
+    x, y, z = cobot.a_robot(q, cobot.puntos_plano(q)[3])        # TCP en base_link
+    bx, by, bz = cobot.BASE_EN_ROBOT
+    assert abs(x - bx - tcp[0]) < 1e-3 and abs(y - by - tcp[1]) < 1e-3 and abs(z - bz - tcp[2]) < 1e-3
+
+
+def test_gemelo_avisa_tramos_cerca_del_cuerpo():
+    from deck_teleop import cobot
+    assert cobot.tramos_cerca([0, -33.2, -16.9, -11.3]) == []        # transporte: lejos de todo
+    assert cobot.tramos_cerca([-60, -10, -200, -90])                  # pinza bajo el piso
+    assert cobot.fuera_de_limites([0, 10, -5, 0]) == [1]
+
+
+def test_apply_cobot_joints():
+    link = LinkStatus()
+    m = protocol.decode('{"v":2,"t":"cobot_joints","q":[0.0,-33.2,-16.9,-11.3],"pinza":"cerrada","age_ms":40}')
+    protocol.apply(m, link, now=3.0)
+    assert link.joints == ([0.0, -33.2, -16.9, -11.3], "cerrada", 40.0) and link.joints_rx == 3.0
+    protocol.apply({"v": 2, "t": "cobot_joints", "q": [1, 2]}, link, now=4.0)      # mal formado: se ignora
+    assert link.joints_rx == 3.0
+
+
+def test_modo_del_amr():
+    from deck_teleop.textos import modo_amr
+    link = LinkStatus(connected=True, ready=True, armed=True, gate_state="ARMED")
+    assert modo_amr("OK", link) == ("MANUAL · moviendo con los sticks", "verde")
+    assert modo_amr("ESTOP", link)[1] == "rojo"
+    link.nav = {"status": "EXECUTING", "owner": "other"}
+    assert modo_amr("NO_DEADMAN", link) == ("AUTÓNOMO · Nav2 (meta del equipo)", "azul")
+    link.rutina = {"ocupado": True, "paso": "AGARRANDO"}
+    assert modo_amr("NO_DEADMAN", link)[0] == "AUTÓNOMO · Rutina: AGARRANDO"
+    assert modo_amr("OK", LinkStatus())[0] == "Sin conexión con la NUC"

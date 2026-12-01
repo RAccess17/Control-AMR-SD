@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Versión del documento | **1.7** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería, 1.5 = meta de Nav2, 1.6 = enviar metas, 1.7 = convivencia por actividad, rutina y paro del brazo; compatibles con 1.0) |
+| Versión del documento | **1.9** (APROBADO; 1.1 = ROS-10, 1.2 = telemetría, 1.3 = `scan` a 1°, 1.4 = mapa, pose y batería, 1.5 = meta de Nav2, 1.6 = enviar metas, 1.7 = convivencia por actividad, rutina y paro del brazo, 1.8 = cámara bajo demanda, 1.9 = gemelo del cobot; compatibles con 1.0) |
 | Versión de esquema (`v`) | 2 |
 | Emisor | Steam Deck (`deck-teleop`) |
 | Receptor | `bridge.py` en la NUC, lanzado por la propia sesión SSH (RF-11) |
@@ -94,8 +94,10 @@ Deck ──SSH──► bridge.py ─► /cmd_vel_nav ─► motion_safety_gate 
 | `/cmd_vel_nav` | `geometry_msgs/msg/Twist` | **Lee** (desde v1.7) para saber si otro nodo está moviendo el robot (ROS-02) |
 | `/rutina/estado` | `std_msgs/msg/String` (JSON) | **Lee** (desde v1.7): `ocupado` y `paso` de la rutina del equipo (ROS-16) |
 | `/cobot/estado` | `std_msgs/msg/String` | **Lee** (desde v1.7): estado del brazo de `brazo_nxp` (ROS-16) |
+| `/cobot/joint_states` | `sensor_msgs/msg/JointState` | **Lee** (desde v1.9): ángulos q1..q4 para el gemelo de la Deck (ROS-18) |
 | `/cobot/detener` | `std_srvs/srv/Trigger` | **Llama** (desde v1.7) al presionar B: congela y **sostiene** el brazo (ROS-15) |
 | `/rutina/detener` | `std_srvs/srv/Trigger` | **Llama** (desde v1.7) al presionar B, **solo si la rutina está ocupada** (ROS-15) |
+| `/camera/image_transport/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | **Lee** (v1.8) solo mientras la Deck pide la cámara (ROS-17). Lo publica el `camera.launch.py` del equipo |
 
 Precondiciones de uso (las pone el equipo, no este proyecto):
 - La base del robot corriendo: `mapeo.launch.py` (mapeo) o `robot.launch.py`.
@@ -301,6 +303,54 @@ Respuesta a cada servicio llamado por un `estop` con `freeze_arm` (ROS-15):
 `target` es `cobot` o `rutina`. Si el servicio no existe (p. ej. `brazo_nxp` no corre),
 `success` es `false` y `message` lo dice. La Deck lo muestra; no reintenta.
 
+### 4.15 Deck → NUC: `camera` — desde v1.8
+```json
+{"v":2,"t":"camera","on":true,"fps":3,"max_w":320}
+{"v":2,"t":"camera","on":false}
+```
+- La Deck lo envía con `on: true` mientras muestra la imagen: en las vistas General (miniatura, 2 fps) y
+  Cobot (grande, 3 fps), ADR-0009.
+- Envía `on: false` en la vista AMR y con `[ui] camera = false`. La app no apaga la pantalla por su cuenta
+  (la duerme el sistema), así que no la suelta por inactividad.
+- Un `camera` con `on: true` estando ya pedida solo actualiza `fps` y `max_w`.
+  Al cerrarse la sesión se considera `on: false`.
+- `fps`: de 1 a 5; si viene fuera de ese rango, el puente lo satura. Por defecto 3.
+- `max_w`: ancho máximo en px; por defecto 320. Solo se aplica si el puente puede reescalar
+  (`cv2` disponible).
+
+### 4.16 NUC → Deck: `image` — desde v1.8
+```json
+{"v":2,"t":"image","seq":17,"w":320,"h":180,"fmt":"jpeg","age_ms":85,"data":"/9j/4AAQ…"}
+```
+| Campo | Notas |
+|---|---|
+| `seq` | Contador de cuadros enviados en la sesión. Si salta, hubo cuadros descartados |
+| `w`, `h` | Tamaño del JPEG enviado |
+| `fmt` | Siempre `jpeg` en esta versión |
+| `age_ms` | Edad del cuadro en ms: desde su captura (`header.stamp`, reloj de la NUC) hasta que el puente lo pone en cola; `0` si no trae hora. La Deck suma lo que tarde en mostrarlo |
+| `data` | JPEG en base64 (≤ 80 KB antes de codificar) |
+
+`state` agrega `camera` (v1.8):
+```json
+{"…":"…","camera":{"available":true,"on":true,"topic":"/camera/image_transport/compressed","resized":true}}
+```
+- `available` indica si alguien publica el topic comprimido.
+- `on` indica si la Deck pidió la cámara.
+- Si no está disponible, la Deck muestra «Cámara del equipo apagada».
+
+### 4.17 NUC → Deck: `cobot_joints` — desde v1.9
+```json
+{"v":2,"t":"cobot_joints","q":[0.0,-33.2,-16.9,-11.3],"pinza":"cerrada","age_ms":40}
+```
+| Campo | Notas |
+|---|---|
+| `q` | q1..q4 en **grados**, desde el homing (convención de `brazo_nxp` y `cinematica.py`), de `/cobot/joint_states` |
+| `pinza` | Último valor de `pinza=` en `/cobot/estado`; `null` si no se sabe |
+| `age_ms` | Edad del mensaje desde su `header.stamp` (reloj de la NUC); `0` si no trae hora |
+
+Se envía a ≤ 5 Hz cuando algún ángulo cambia ≥ 0.2° y, si no cambia, una vez por segundo. Sin
+`/cobot/joint_states` no se envía nada; la Deck muestra el gemelo en gris tras 2 s sin mensaje.
+
 ## 5. Requisitos sobre el lado NUC (`bridge.py`)
 
 | ID | Requisito |
@@ -321,6 +371,8 @@ Respuesta a cada servicio llamado por un `estop` con `freeze_arm` (ROS-15):
 | ROS-14 | **Metas desde la Deck sin interrumpir al equipo** (v1.6): `goal_check` usa `compute_path_to_pose` (no mueve el robot); `goal_send` usa `navigate_to_pose` **solo** si no hay otro cliente de esa acción conectado (nodos suscritos a `/navigate_to_pose/_action/status`, sin contar el puente, `bt_navigator` ni `waypoint_follower`) y no hay meta ajena activa; si no, responde `accepted: false` con el motivo. Solo cancela sus propias metas: con `goal_cancel`, con `estop.active` y al cerrarse la sesión (ROS-04). El `estop` sigue desarmando el gate aunque la meta sea ajena (seguridad). **Rev. v1.7:** el nodo `rutina` del equipo siempre es cliente de la acción, así que no bloquea por existir: bloquea si está **ocupada** (`/rutina/estado`), o si es cliente y no hay estado en 2 s (no se sabe qué hace). `optix_bridge` conectado bloquea siempre; cualquier otro cliente (RViz, otra computadora), también. |
 | ROS-15 | **Paro que congela el brazo** (v1.7, [ADR-0007](decisiones/0007-paro-congela-brazo.md)): con `estop.active` y `freeze_arm: true`, además de ROS-03 llama a `/cobot/detener` (congela y **sostiene** los ejes; nunca los suelta) y, si la rutina está ocupada, a `/rutina/detener` (cancela su meta, desarma la base y congela el brazo). Responde `stop_result` por cada uno. Del brazo **solo** llama a `/cobot/detener`: **nunca** a `/cobot/rearmar`, `inicializar`, `homing`, `trabajo`, `pinza_*` ni publica en `/cobot/cmd`; el rearme del brazo lo hace el equipo. Start en la Deck solo rearma la base. Ni el watchdog ni el cierre de la sesión (ROS-01, ROS-04) tocan el brazo. |
 | ROS-16 | **Rutina y brazo de solo lectura** (v1.7): se suscribe a `/rutina/estado` y `/cobot/estado` y los reporta en `state`. No llama a ningún otro servicio de la rutina ni del brazo. |
+| ROS-17 | **Cámara bajo demanda, solo lectura** (v1.8; [ADR-0008](decisiones/0008-camara-del-brazo-en-la-deck.md)).<br>• **Nunca** abre `/dev/video*` ni lanza o detiene nodos de cámara.<br>• Se suscribe a `/camera/image_transport/compressed` (`--camera-topic`) **solo** entre `camera.on: true` y `on: false` o el fin de la sesión, y destruye la suscripción al terminar.<br>• Reenvía como máximo `fps` cuadros por segundo, siempre el más reciente. Si hay `cv2`, los reduce a `max_w`; si no, solo envía los JPEG de ≤ 80 KB.<br>• No se suscribe a `/camera/image_raw` salvo con `--camera-raw`, que es solo para pruebas.<br>• Toda la salida a stdout pasa por un hilo escritor con cola. Los cuadros ocupan un único lugar descartable y los demás mensajes nunca se descartan, para que un WiFi lento no bloquee el lazo principal (ROS-01, ROS-03). |
+| ROS-18 | **Ángulos del cobot de solo lectura** (v1.9; [ADR-0009](decisiones/0009-vistas-tematicas-y-gemelo-del-cobot.md)): se suscribe a `/cobot/joint_states` y envía `cobot_joints` (§4.17) a ≤ 5 Hz. No calcula cinemática ni importa código del equipo: el gemelo se dibuja en la Deck. No llama a ningún servicio del brazo (ROS-15 sigue siendo lo único). Se desactiva con `--no-telemetry`. |
 
 ## 6. Comportamiento temporal
 
@@ -369,3 +421,5 @@ Pendientes que **no bloquean** la v1.0 (se resuelven en las Fases 1–4 sin camb
 | 1.5 | 2026-11-28 | Mensaje `nav` (§4.11): meta, ruta, estado, distancia y tiempo restantes de Nav2, solo lectura; ROS-13. Envío de metas: propuesta en ADR-0006 parte B (aún no en el ICD). |
 | 1.6 | 2026-11-28 | Enviar metas desde la Deck (§4.12–4.13, ROS-14): verificar ruta, enviar y cancelar las propias; `nav` agrega `owner`, `can_send`, `blocked_reason` y `clients`. **La Deck nunca interrumpe a otro cliente** (Optix, RViz…); el paro sigue desarmando el gate. |
 | 1.7 | 2026-12-01 | Ajuste a los nodos nuevos del equipo (`ajuste_mesa`, `rutina`, `brazo_nxp`; [relevamiento](nuc-relevamiento.md#cambios-del-equipo-al-2026-12-01)). **ROS-02 por actividad**: solo bloquea si otro nodo publica en el último segundo o la rutina está ocupada (`other_active`). **ROS-14**: la rutina inactiva ya no bloquea las metas. **ROS-15**: `estop` con `freeze_arm` congela el brazo (`/cobot/detener`) y detiene la rutina si está ocupada; mensaje `stop_result` (§4.14) ([ADR-0007](decisiones/0007-paro-congela-brazo.md)). **ROS-16**: `state` agrega `rutina` y `cobot` (solo lectura). Compatible: campos y tipos nuevos. |
+| 1.8 | 2026-12-01 | Aprobado por el usuario. Cámara del brazo en la Deck bajo demanda: mensajes `camera` (§4.15) e `image` (§4.16), `state.camera` y ROS-17 ([ADR-0008](decisiones/0008-camara-del-brazo-en-la-deck.md)). Compatible: tipos y campos nuevos. |
+| 1.9 | 2026-12-01 | Aprobado por el usuario. Gemelo del cobot en la Deck: mensaje `cobot_joints` (§4.17) y ROS-18 ([ADR-0009](decisiones/0009-vistas-tematicas-y-gemelo-del-cobot.md)). La cámara se pide en las vistas General y Cobot. Compatible: tipo nuevo. |

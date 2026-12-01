@@ -482,3 +482,83 @@ def test_solo_cancela_metas_propias():
     assert ("nav_cancel_own", None) in c2.on_eof()
     n = sends(c2.nav_tick(0.0), "nav")[0]
     assert n["owner"] == "deck" and n["can_send"] is True
+
+
+# ---------------------------------------------------------------- ROS-17: cámara bajo demanda (v1.8)
+def cam(on, **kw):
+    m = {"v": 2, "t": "camera", "on": on}
+    m.update(kw)
+    return json.dumps(m)
+
+
+def test_camera_on_off_crea_y_destruye_la_suscripcion():
+    c = BridgeCore()
+    a = c.process_lines([cam(True, fps=3, max_w=320)], 0.0)
+    assert ("camera", True) in a and c.camera_on and c.camera_fps == 3
+    assert c.process_lines([cam(True)], 0.1) == []                # repetido: nada nuevo
+    assert ("camera", False) in c.process_lines([cam(False)], 0.2)
+
+
+def test_camera_satura_fps_y_ancho():
+    c = BridgeCore()
+    c.process_lines([cam(True, fps=30, max_w=5000)], 0.0)
+    assert c.camera_fps == 5 and c.camera_max_w == 1280
+    c.process_lines([cam(True, fps=0, max_w="x")], 0.0)
+    assert c.camera_fps == 1 and c.camera_max_w == 320
+
+
+def test_frame_due_respeta_fps_y_solo_con_camara():
+    c = BridgeCore()
+    assert not c.frame_due(0.0)                                  # sin pedir la cámara: nunca
+    c.process_lines([cam(True, fps=2)], 0.0)
+    assert c.frame_due(0.0)
+    c.image_msg("x", 320, 180, 10, 0.0)
+    assert not c.frame_due(0.3) and c.frame_due(0.5)
+
+
+def test_image_msg_y_state_camera():
+    c = BridgeCore()
+    c.camera_available = True
+    c.process_lines([cam(True)], 0.0)
+    m = c.image_msg("QUJD", 320, 180, 85.4, 0.0)
+    assert m == {"v": 2, "t": "image", "seq": 1, "w": 320, "h": 180, "fmt": "jpeg", "age_ms": 85,
+                 "data": "QUJD"}
+    st = sends(c.tick(0.1), "state")[0]
+    assert st["camera"]["available"] is True and st["camera"]["on"] is True
+    c.on_eof()
+    assert c.camera_on is False
+
+
+def test_jpeg_size():
+    # JPEG mínimo: SOI, APP0 corto, SOF0 con alto 180 y ancho 320
+    sof = bytes([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0xB4, 0x01, 0x40]) + bytes(11)
+    data = bytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00]) + sof + bytes([0xFF, 0xD9])
+    assert bridge.jpeg_size(data) == (320, 180)
+    assert bridge.jpeg_size(b"no es jpeg") is None
+
+
+def test_nunca_abre_la_camara():
+    """ROS-17: el puente no abre /dev/video* ni lanza nodos de cámara."""
+    src = open(bridge.__file__, encoding="utf-8").read()
+    for prohibido in ("/dev/video", "VideoCapture", "v4l2_camera", "camera_node", "camera.launch"):
+        assert prohibido not in src
+
+
+# ---------------------------------------------------------------- ROS-18: ángulos del cobot (v1.9)
+def test_cobot_joints_tasa_y_cambio_minimo():
+    c = BridgeCore()
+    c.on_cobot_estado("homing=True homing_nxp=True en_trabajo=False ocupado=False pinza=cerrada "
+                      "paro_amr=False q=[0.0 -33.2 -16.9 -11.3] ultimo=x", 0.0)
+    q = [0.0, -33.2, -16.9, -11.3]
+    m = sends(c.on_joints(q, 40.0, 0.0), "cobot_joints")[0]
+    assert m == {"v": 2, "t": "cobot_joints", "q": q, "pinza": "cerrada", "age_ms": 40}
+    assert c.on_joints([0.0, -30.0, -16.9, -11.3], 0, 0.1) == []        # < 0.2 s: espera
+    assert sends(c.on_joints([0.0, -30.0, -16.9, -11.3], 0, 0.25), "cobot_joints")   # cambió: ≤ 5 Hz
+    assert c.on_joints([0.0, -30.05, -16.9, -11.3], 0, 0.6) == []       # cambio < 0.2°: espera al segundo
+    assert sends(c.on_joints([0.0, -30.05, -16.9, -11.3], 0, 1.3), "cobot_joints")   # 1 Hz de todos modos
+
+
+def test_cobot_joints_ignora_datos_malos_y_sin_telemetria():
+    assert BridgeCore().on_joints([0.0, float("nan"), 0.0, 0.0], 0, 0.0) == []
+    assert BridgeCore().on_joints([0.0, 0.0], 0, 0.0) == []
+    assert BridgeCore(telemetry=False).on_joints([0.0] * 4, 0, 0.0) == []

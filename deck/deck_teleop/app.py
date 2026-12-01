@@ -18,6 +18,7 @@ from .controller import Controller
 from .goals import GoalPlanner
 from .models import LinkStatus
 from .sysinfo import deck_battery
+from .textos import pedido_camara
 
 
 def log(msg):
@@ -96,6 +97,7 @@ def main(argv=None):
         last_try = now
         link.__init__()
         ctrl.reset_session()
+        cam_pedida[0] = (False, None)  # sesión nueva: el puente arranca sin cámara
         try:
             transport.start()
             link.connected = True
@@ -105,6 +107,7 @@ def main(argv=None):
 
     tel, tel_log = {}, [time.monotonic()]
     y_prev = False
+    cam_pedida = [(False, None)]  # ICD v1.8: último (on, fps) de `camera` enviado en esta sesión
     a_prev = x_prev = False
     planner = GoalPlanner()
     if ui:
@@ -126,7 +129,7 @@ def main(argv=None):
                 if ui and ui.handle_tutorial(ev):
                     continue                  # el toque fue para el botón (i) o el tutorial
                 # ADR-0006 B: elegir destino tocando el mapa completo (solo dedo o mouse real)
-                if not ui or ui.view != "mapa" or link.map is None:
+                if not ui or ui.view != "amr" or link.map is None:
                     continue
                 if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP) \
                         and getattr(ev, "touch", False):
@@ -178,6 +181,16 @@ def main(argv=None):
                 ui.toggle_view()
             y_prev = y_down
 
+            # ICD v1.9: la cámara se pide en las vistas General y Cobot
+            pedido = pedido_camara(link.ready, bool(ui) and cfg.ui.camera,
+                                   ui.view if ui else None, cfg.ui.camera_fps, cfg.ui.camera_fps_mini)
+            if pedido != cam_pedida[0] and transport.alive():
+                on, fps = pedido
+                if transport.send(protocol.camera(on, fps or cfg.ui.camera_fps, cfg.ui.camera_max_w)):
+                    cam_pedida[0] = pedido
+                    if not on:
+                        link.image = link.image_rx = None
+
             # salida con View + X sostenidos 2 s (no usa Start, que arma el gate)
             if gp.pressed("back") and gp.pressed("x"):
                 exit_hold = exit_hold or now
@@ -220,8 +233,8 @@ def main(argv=None):
                     break
 
             if ui:
-                idle = now - src.last_activity > cfg.ui.idle_blank_s
-                ui.draw(ctrl.safety.state, link, ctrl.output, idle)
+                ui.keep_awake(now - src.last_activity < cfg.ui.keep_awake_s)
+                ui.draw(ctrl.safety.state, link, ctrl.output)
             if args.max_time and now - t_start > args.max_time:
                 running = False
             time.sleep(max(0.0, period - (time.monotonic() - now)))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.7).
+"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.9).
 
 Lo lanza la propia sesión SSH de la Deck; vive solo mientras dura la sesión.
 - stdin:  líneas JSON de la Deck (`cmd`, `estop`, `arm`).
@@ -71,6 +71,13 @@ FOREIGN_WINDOW_S = 1.0   # ROS-02 (v1.7): otro nodo publicó en /cmd_vel_nav hac
 OWN_ECHO_S = 1.0         # ROS-02: un mensaje recibido igual a uno propio de hace < esto es nuestro eco
 RUTINA_STALE_S = 2.0     # ROS-16: sin /rutina/estado en este tiempo ⇒ desconocido
 COBOT_STALE_S = 3.0      # ROS-16: sin /cobot/estado en este tiempo ⇒ desconocido
+CAMERA_TOPIC = "/camera/image_transport/compressed"   # ROS-17: lo publica el launch de cámara del equipo (hw03_camera)
+CAMERA_FPS_DEFAULT, CAMERA_FPS_MAX = 3, 5
+CAMERA_MAX_W_DEFAULT = 320
+IMAGE_MAX_BYTES = 80_000
+JOINTS_PERIOD_S = 0.2     # ROS-18: cobot_joints ≤ 5 Hz
+JOINTS_KEEPALIVE_S = 1.0  # … y al menos 1 Hz aunque no cambie
+JOINTS_MIN_DELTA = 0.2    # grados: cambio mínimo para enviar antes del segundo  # ROS-17: JPEG más grande (sin poder reescalar) ⇒ no se envía
 NAV_PERIOD_S = 0.5    # ROS-13: nav ≤ 2 Hz
 NAV_PATH_MAX = 60
 GOAL_STATUS = {0: None, 1: "ACCEPTED", 2: "EXECUTING", 3: "CANCELING", 4: "SUCCEEDED",
@@ -122,6 +129,28 @@ def parse_cobot_estado(text):
     return {"homing": _bool_txt(kv.get("homing")), "en_trabajo": _bool_txt(kv.get("en_trabajo")),
             "ocupado": _bool_txt(kv.get("ocupado")), "paro_amr": _bool_txt(kv.get("paro_amr")),
             "pinza": kv.get("pinza"), "q": q, "ultimo": ultimo.strip()[:60]}
+
+
+def jpeg_size(data):
+    """(ancho, alto) de un JPEG leyendo su marcador SOF, o None si no se encuentra."""
+    i, n = 2, len(data)
+    if n < 4 or data[0] != 0xFF or data[1] != 0xD8:
+        return None
+    while i + 9 < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        seg = (data[i + 2] << 8) | data[i + 3]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h = (data[i + 5] << 8) | data[i + 6]
+            w = (data[i + 7] << 8) | data[i + 8]
+            return w, h
+        i += 2 + seg
+    return None
 
 
 def decimate(points, max_n=NAV_PATH_MAX):
@@ -266,6 +295,7 @@ class BridgeCore:
     ("publish", (vx, vy, wz))   publicar en el topic de velocidad
     ("call", "arm" | "disarm")  llamar al servicio del gate
     ("stop", "cobot" | "rutina")  ROS-15: llamar a /cobot/detener o /rutina/detener
+    ("camera", True | False)    ROS-17: crear / destruir la suscripción a la cámara
     ("send", dict)              escribir una línea JSON hacia la Deck
     """
 
@@ -311,6 +341,16 @@ class BridgeCore:
         self.rutina_rx = None
         self.cobot = None
         self.cobot_rx = None
+        self.camera_on = False                 # ROS-17
+        self.camera_fps = CAMERA_FPS_DEFAULT
+        self.camera_max_w = CAMERA_MAX_W_DEFAULT
+        self.camera_available = False
+        self.camera_topic = CAMERA_TOPIC
+        self.camera_resized = False
+        self.last_image_tx = None
+        self.image_seq = 0
+        self.last_joints_tx = None             # ROS-18
+        self.last_joints_q = None
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
@@ -332,7 +372,8 @@ class BridgeCore:
         if not isinstance(msg, dict) or msg.get("v") != SCHEMA_V:
             log(f"descartado (v desconocido): {str(line)[:80]!r}")
             return None
-        if msg.get("t") not in ("cmd", "estop", "arm", "goal_check", "goal_send", "goal_cancel"):
+        if msg.get("t") not in ("cmd", "estop", "arm", "goal_check", "goal_send", "goal_cancel",
+                                "camera"):
             log(f"descartado (t desconocido): {str(line)[:80]!r}")
             return None
         return msg
@@ -362,6 +403,8 @@ class BridgeCore:
                 actions += self.on_arm()
             elif msg["t"].startswith("goal_"):
                 actions += self.on_goal_msg(msg)
+            elif msg["t"] == "camera":
+                actions += self.on_camera(msg)
         if best is not None:
             actions += self.on_cmd(best, now)
         return actions
@@ -421,6 +464,57 @@ class BridgeCore:
         """ROS-15: respuesta de /cobot/detener o /rutina/detener."""
         return [("send", {"v": SCHEMA_V, "t": "stop_result", "target": target,
                           "success": bool(success), "message": str(message)})]
+
+    # ------------------------------------------------------------ cámara (ROS-17)
+    def on_camera(self, msg):
+        on = msg.get("on") is True
+        try:
+            fps = int(msg.get("fps", CAMERA_FPS_DEFAULT))
+        except (TypeError, ValueError):
+            fps = CAMERA_FPS_DEFAULT
+        try:
+            max_w = int(msg.get("max_w", CAMERA_MAX_W_DEFAULT))
+        except (TypeError, ValueError):
+            max_w = CAMERA_MAX_W_DEFAULT
+        self.camera_fps = max(1, min(CAMERA_FPS_MAX, fps))
+        self.camera_max_w = max(80, min(1280, max_w))
+        if on == self.camera_on:
+            return []
+        self.camera_on = on
+        self.last_image_tx = None
+        return [("camera", on)]
+
+    def frame_due(self, now):
+        """¿Toca enviar un cuadro? Solo con la cámara pedida y a ≤ `camera_fps`."""
+        if not self.camera_on:
+            return False
+        return self.last_image_tx is None or now - self.last_image_tx >= 1.0 / self.camera_fps - 1e-3
+
+    def image_msg(self, b64, w, h, age_ms, now):
+        self.last_image_tx = now
+        self.image_seq += 1
+        return {"v": SCHEMA_V, "t": "image", "seq": self.image_seq, "w": int(w), "h": int(h),
+                "fmt": "jpeg", "age_ms": int(age_ms), "data": b64}
+
+    # ------------------------------------------------------------ ángulos del cobot (ROS-18)
+    def on_joints(self, q_deg, age_ms, now):
+        """q1..q4 en grados de /cobot/joint_states → `cobot_joints` (≤ 5 Hz; 1 Hz si no cambia)."""
+        if not self.telemetry or len(q_deg) != 4 or not all(math.isfinite(v) for v in q_deg):
+            return []
+        q = [round(float(v), 1) for v in q_deg]
+        if self.last_joints_tx is not None:
+            dt = now - self.last_joints_tx
+            if dt < JOINTS_PERIOD_S:
+                return []
+            cambio = max(abs(a - b) for a, b in zip(q, self.last_joints_q))
+            if cambio < JOINTS_MIN_DELTA and dt < JOINTS_KEEPALIVE_S:
+                return []
+        self.last_joints_tx, self.last_joints_q = now, q
+        pinza = self.cobot.get("pinza") if self.cobot else None
+        if pinza in ("None", "?", ""):
+            pinza = None
+        return [("send", {"v": SCHEMA_V, "t": "cobot_joints", "q": q, "pinza": pinza,
+                          "age_ms": int(max(0.0, age_ms))})]
 
     # ------------------------------------------------------------ convivencia (ROS-02 v1.7)
     def note_published(self, cmd, now):
@@ -503,7 +597,9 @@ class BridgeCore:
                 "rutina": self.rutina,
                 "cobot": None if self.cobot is None else {k: self.cobot[k] for k in
                                                           ("homing", "en_trabajo", "ocupado",
-                                                           "paro_amr", "q")}}
+                                                           "paro_amr", "q")},
+                "camera": {"available": self.camera_available, "on": self.camera_on,
+                           "topic": self.camera_topic, "resized": self.camera_resized}}
 
     def on_battery(self, voltage, fraction):
         ok = isinstance(voltage, (int, float)) and math.isfinite(voltage) and voltage > 0
@@ -634,6 +730,7 @@ class BridgeCore:
     def on_eof(self):
         """ROS-04: el que llama publica cero durante EOF_ZERO_S y termina."""
         self.moving = False
+        self.camera_on = False
         acts = [("publish", ZERO)]
         if self.own_active:
             acts.append(("nav_cancel_own", None))
@@ -731,6 +828,9 @@ def main(argv=None):
     ap.add_argument("--rutina-stop-service", default="/rutina/detener")   # ROS-15
     ap.add_argument("--rutina-topic", default="/rutina/estado")           # ROS-16
     ap.add_argument("--cobot-topic", default="/cobot/estado")             # ROS-16
+    ap.add_argument("--camera-topic", default=CAMERA_TOPIC)               # ROS-17
+    ap.add_argument("--camera-raw", action="store_true",
+                    help="solo pruebas: usar /camera/image_raw si no hay topic comprimido (carga la NUC)")
     args = ap.parse_args(argv)
 
     close_stale_bridges()      # ROS-10, antes de crear el publicador
@@ -864,6 +964,23 @@ def main(argv=None):
         except ImportError:
             log("nav2_msgs/action_msgs no disponibles: sin estado de la meta (ROS-13/14)")
         node.create_subscription(String, "/tlaloc/battery_level", on_bat_level, 10)
+
+        # ROS-18: ángulos del cobot para el gemelo de la Deck (solo lectura)
+        from sensor_msgs.msg import JointState
+
+        def on_joint_states(m):
+            q = dict(zip(m.name, m.position))
+            nombres = ("cobot_q1", "cobot_q2", "cobot_q3", "cobot_q4")
+            if not all(n in q for n in nombres):
+                return
+            st = m.header.stamp
+            age = 0.0
+            if st.sec or st.nanosec:
+                age = (node.get_clock().now().nanoseconds - (st.sec * 10**9 + st.nanosec)) / 1e6
+            with lock:
+                run(core.on_joints([math.degrees(q[n]) for n in nombres], age, time.monotonic()))
+
+        node.create_subscription(JointState, "/cobot/joint_states", on_joint_states, 10)
     node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
 
     # Se cerró la sesión (stdout roto, SIGHUP/SIGTERM): hay que publicar cero y salir.
@@ -871,14 +988,50 @@ def main(argv=None):
     # moría sin publicar cero (encontrado en la prueba del 2026-11-27).
     closed = threading.Event()
 
+    # ROS-17: toda la salida pasa por un hilo escritor; el lazo principal nunca se bloquea en stdout.
+    # Los cuadros de cámara ocupan un solo lugar (se reemplaza por el más nuevo); lo demás nunca se descarta
+    # (el tope solo evita crecer sin límite si la sesión quedó colgada: ahí SSH la cierra de todos modos).
+    out_q = collections.deque(maxlen=5000)
+    img_slot = [None]
+    out_cv = threading.Condition()
+    writer_stop = threading.Event()
+
     def send(obj):
         if closed.is_set():
             return
-        try:
-            sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-            sys.stdout.flush()
-        except (OSError, ValueError):
-            closed.set()
+        line = json.dumps(obj, separators=(",", ":")) + "\n"
+        with out_cv:
+            out_q.append(line)
+            out_cv.notify()
+
+    def send_image(obj):
+        if closed.is_set():
+            return
+        line = json.dumps(obj, separators=(",", ":")) + "\n"
+        with out_cv:
+            img_slot[0] = line          # descarta el cuadro anterior si aún no salió
+            out_cv.notify()
+
+    def writer():
+        while True:
+            with out_cv:
+                while not out_q and img_slot[0] is None and not writer_stop.is_set():
+                    out_cv.wait(0.5)
+                if out_q:
+                    line = out_q.popleft()
+                elif img_slot[0] is not None:
+                    line, img_slot[0] = img_slot[0], None
+                else:
+                    return                  # writer_stop y nada pendiente
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                closed.set()
+                return
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    writer_thread.start()
 
     def on_signal(signum, _frame):
         closed.set()
@@ -931,6 +1084,94 @@ def main(argv=None):
             elif res is not None:
                 log(f"disarm: {res.message}")
         fut.add_done_callback(done)
+
+    # ---- ROS-17: cámara del equipo bajo demanda (nunca abre el dispositivo de video)
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        cv2 = np = None
+    cam = {"sub": None, "raw": False, "warned": False}
+
+    def frame_out(jpeg, w, h, stamp):
+        """Reescala si hace falta y pone el cuadro en la cola (lugar único)."""
+        now = time.monotonic()
+        resized = False
+        if cv2 is not None and w > core.camera_max_w:
+            img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return
+            nh = max(1, int(round(h * core.camera_max_w / w)))
+            img = cv2.resize(img, (core.camera_max_w, nh), interpolation=cv2.INTER_AREA)
+            ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+            if not ok:
+                return
+            jpeg, w, h, resized = enc.tobytes(), core.camera_max_w, nh, True
+        if len(jpeg) > IMAGE_MAX_BYTES:
+            if not cam["warned"]:
+                log(f"cámara: cuadro de {len(jpeg)} B > {IMAGE_MAX_BYTES} B y sin cv2 para reducirlo: no se envía")
+                cam["warned"] = True
+            return
+        age_ms = 0.0
+        if stamp is not None and (stamp.sec or stamp.nanosec):
+            ahora = node.get_clock().now().nanoseconds
+            age_ms = max(0.0, (ahora - (stamp.sec * 10**9 + stamp.nanosec)) / 1e6)
+        with lock:
+            core.camera_resized = resized
+            send_image(core.image_msg(base64.b64encode(jpeg).decode("ascii"), w, h, age_ms, now))
+
+    def on_compressed(m):
+        with lock:
+            if not core.frame_due(time.monotonic()):
+                return
+            core.last_image_tx = time.monotonic()     # reservar el turno antes de procesar
+        if "jpeg" not in m.format.lower() and "jpg" not in m.format.lower():
+            return
+        data = bytes(m.data)
+        size = jpeg_size(data)
+        if size:
+            frame_out(data, size[0], size[1], m.header.stamp)
+
+    def on_raw(m):
+        with lock:
+            if not core.frame_due(time.monotonic()):
+                return
+            core.last_image_tx = time.monotonic()
+        if cv2 is None or m.encoding not in ("bgr8", "rgb8"):
+            return
+        img = np.frombuffer(bytes(m.data), np.uint8).reshape(m.height, m.step // 3, 3)[:, :m.width]
+        if m.encoding == "rgb8":
+            img = img[:, :, ::-1]
+        ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if ok:
+            frame_out(enc.tobytes(), m.width, m.height, m.header.stamp)
+
+    def camera_sub(on):
+        from rclpy.qos import qos_profile_sensor_data
+        if on and cam["sub"] is None:
+            if args.camera_raw and node.count_publishers(args.camera_topic) == 0:
+                from sensor_msgs.msg import Image
+                cam["sub"] = node.create_subscription(Image, "/camera/image_raw", on_raw,
+                                                      qos_profile_sensor_data)
+                cam["raw"] = True
+                core.camera_topic = "/camera/image_raw"
+            else:
+                from sensor_msgs.msg import CompressedImage
+                cam["sub"] = node.create_subscription(CompressedImage, args.camera_topic, on_compressed,
+                                                      qos_profile_sensor_data)
+                cam["raw"] = False
+                core.camera_topic = args.camera_topic
+            log(f"cámara: suscrito a {core.camera_topic}")
+        elif not on and cam["sub"] is not None:
+            node.destroy_subscription(cam["sub"])
+            cam["sub"] = None
+            log("cámara: suscripción cerrada")
+
+    def camera_available():
+        n = node.count_publishers(args.camera_topic)
+        if args.camera_raw:
+            n += node.count_publishers("/camera/image_raw")
+        return n > 0
 
     # ---- ROS-14: metas propias en Nav2
     def pose_stamped(x, y, yaw):
@@ -1010,6 +1251,8 @@ def main(argv=None):
                 call(val)
             elif kind == "stop":
                 stop_call(val)
+            elif kind == "camera":
+                camera_sub(val)
             elif kind == "send":
                 send(val)
             elif kind == "nav_check":
@@ -1063,6 +1306,8 @@ def main(argv=None):
         log("TF base_link->laser (%s): x=%.3f y=%.3f yaw=%.1f°"
             % (fuente, laser_tf[0][0], laser_tf[0][1], math.degrees(laser_tf[0][2])))
     core.other_publishers = count_others()
+    core.camera_topic = args.camera_topic
+    core.camera_available = camera_available()
     core.update_activity(time.monotonic())
     scan_nav_clients()                     # ROS-14: saber desde el inicio si se pueden mandar metas
     run(core.ready())
@@ -1105,6 +1350,7 @@ def main(argv=None):
             now = time.monotonic()
             if now - last_count >= 1.0:
                 core.other_publishers = count_others()
+                core.camera_available = camera_available()
                 with lock:
                     scan_nav_clients()
                 last_count = now
@@ -1149,6 +1395,10 @@ def main(argv=None):
             except Exception:
                 break
             time.sleep(0.05)
+        writer_stop.set()
+        with out_cv:
+            out_cv.notify()
+        writer_thread.join(timeout=0.5)
         node.destroy_node()
         rclpy.try_shutdown()
 

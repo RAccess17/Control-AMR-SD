@@ -22,6 +22,11 @@ stop_burst_s = 0.5
 
 [ui]
 enabled = true
-idle_blank_s = 120.0        # OLED: pantalla en negro tras este tiempo sin tocar el mando
+keep_awake_s = 60.0         # la pantalla no se duerme si el mando se usó hace menos de esto (s);
+                            # después la duerme el ahorro de energía del sistema
 radar_range_m = 4.0         # alcance mostrado del LiDAR (m)
 walls = true                # dibujar como paredes los tramos rectos del LiDAR
+camera = true               # mostrar la cámara del equipo en todas las vistas (false con WiFi débil), ICD v1.8
+camera_fps = 3              # cuadros por segundo con la cámara en grande (1–5)
+camera_fps_mini = 2         # cuadros por segundo con la cámara en miniatura (1–5)
+camera_max_w = 320          # ancho máximo del cuadro (px) que reduce el puente

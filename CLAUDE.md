@@ -17,7 +17,8 @@ y va a pasar por varias iteraciones: se trabaja como proyecto de ingeniería
   Probar SIEMPRE primero con `--domain 99` + `tools/gate_falso.py`; el dominio 37 solo con el equipo de acuerdo.
 - El usuario pidió **planear antes de programar**: el código de `deck/` y `nuc_bridge/` empieza
   con el ICD v1.0 (Fase 2, MVP de la base). Todo cambio de mensajes ⇒ primero el ICD (subir versión).
-- ICD en **v1.7** (transporte SSH; 1.1 = ROS-10; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°; 1.4 = mapa, pose y batería, ROS-12; 1.5 = meta de Nav2, ROS-13; 1.6 = enviar metas, ROS-14; 1.7 = ROS-02 por actividad, rutina, paro del brazo ROS-15/16).
+- ICD en **v1.9** (transporte SSH; 1.1 = ROS-10; 1.2 = telemetría `odom`/`scan`, ROS-11; 1.3 = `scan` a 1°; 1.4 = mapa, pose y batería, ROS-12; 1.5 = meta de Nav2, ROS-13; 1.6 = enviar metas, ROS-14; 1.7 = ROS-02 por actividad, rutina, paro del brazo ROS-15/16; 1.8 = cámara bajo demanda, ROS-17; 1.9 = vistas General/AMR/Cobot y gemelo, ROS-18).
+- ADR-0008/0009 **aceptadas**: el puente solo se suscribe a la cámara comprimida del equipo (nunca `/dev/video*`); la Deck calcula el gemelo con la DH del equipo copiada en `deck_teleop/cobot.py` (mantenerla al día). La app no apaga la pantalla: la duerme el sistema (`keep_awake_s`).
 - ADR-0006 **aceptada**: la Deck ve y envía metas a Nav2, pero **el equipo tiene prioridad**: con Optix/RViz u otro cliente conectado, la **rutina ocupada** o una meta ajena activa, la Deck no envía ni cancela nada (solo el paro B desarma el gate y congela el brazo). La rutina inactiva no bloquea (v1.7). Probar con `tools/nav2_falso.py` en el dominio 99.
 - ADR-0005 (modo brazo) **reactivada** el 2026-12-01 como propuesta: hay que rehacerla con `brazo_nxp`; nada que mueva el brazo sin acuerdo.
 - Mapa del equipo: `~/mapas/celda_v1.yaml` (241 × 223 a 5 cm, origen = zona INICIO) y `~/mapas/zonas.yaml`; solo se leen.

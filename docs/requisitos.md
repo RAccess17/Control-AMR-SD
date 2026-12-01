@@ -21,6 +21,7 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RF-09 | Modo `--dry-run` sin NUC (imprime los mensajes) y modo `--probe` para mapear el mando. | S | Manual |
 | RF-10 | Mostrar telemetría del robot en la Deck: estado del gate, velocidad medida, LiDAR, mapa con la pose del robot y voltaje de la batería (ICD v1.2–1.4). | S | Banco (2026-11-27: LiDAR y orientación ✔; vector medido solo con los motores, ver relevamiento) |
 | RF-11 | Script `bridge.py` en la NUC, lanzado por la sesión SSH, que traduzca los mensajes a `/cmd_vel_nav` (entrada del gate del equipo) y cumpla ROS-01…ROS-09 del [ICD](interfaz-teleop.md). | M | Pruebas del script + banco |
+| RF-13 | Ver la cámara del brazo en la Deck **bajo demanda**: pocas imágenes por segundo (≤ 5 fps, ~320 px) del topic comprimido que ya publica el equipo, sin abrir la cámara ni cargar la NUC, con un radar pequeño a la vista ([ADR-0008](decisiones/0008-camara-del-brazo-en-la-deck.md), aceptada). | S | Prueba en el dominio 99 y en vivo |
 | RF-12 | Modo brazo / teaching: cursor virtual en el marco del brazo, vista previa, guardar puntos e ir a ellos con deadman ([ADR-0005](decisiones/0005-modo-brazo-teaching.md), **propuesta reactivada** 2026-12-01). El paro B ya congela el brazo ([ADR-0007](decisiones/0007-paro-congela-brazo.md)). | C | Pendiente |
 
 ## Esquema de control (acordado)
@@ -49,5 +50,5 @@ Prioridad: **M** = obligatorio, **S** = deseable, **C** = si hay tiempo.
 | RNF-07 | Cero interferencia con el trabajo del equipo en la NUC: cambios solo dentro de `~/deck_teleop/` (y la llave SSH), reversibles borrando esa carpeta; nada sobre sus archivos, servicios, entorno ni paquetes ([ICD §1.3](interfaz-teleop.md), [ADR-0004](decisiones/0004-transporte-ssh.md)). | M |
 
 ## Fuera de alcance (por ahora)
-- Video del robot en la Deck.
+- Video continuo de alta tasa (H.264, 30 fps). Las imágenes de baja tasa de la cámara del brazo pasan a RF-13 (2026-12-01).
 - Control de actuadores aparte de la base móvil.

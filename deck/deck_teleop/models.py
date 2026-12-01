@@ -43,6 +43,11 @@ class LinkStatus:
     rutina: dict | None = None         # ICD v1.7 (ROS-16): ocupado, paso
     cobot: dict | None = None          # ICD v1.7 (ROS-16): homing, en_trabajo, ocupado, paro_amr, q
     stop_results: dict = field(default_factory=dict)   # ICD v1.7 (ROS-15): target -> (ok, msg, hora)
+    camera: dict | None = None         # ICD v1.8: available, on, topic, resized
+    image: tuple | None = None         # ICD v1.8: (seq, w, h, jpeg, age_ms)
+    image_rx: float | None = None
+    joints: tuple | None = None        # ICD v1.9: (q1..q4 en grados, pinza, age_ms)
+    joints_rx: float | None = None
     dropped: int = 0
     watchdog: bool = False
     last_message: str = ""

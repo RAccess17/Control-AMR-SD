@@ -1,11 +1,11 @@
-"""Mensajes del ICD v1.7 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
+"""Mensajes del ICD v1.9 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
 import base64
 import json
 import time
 import zlib
 
 INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose", "nav",
-            "goal_check_result", "goal_result", "stop_result")
+            "goal_check_result", "goal_result", "stop_result", "image", "cobot_joints")
 
 SCHEMA_V = 2
 
@@ -33,6 +33,15 @@ def estop(active, now=None, freeze_arm=False):
 
 def arm(now=None):
     return _base("arm", now)
+
+
+def camera(on, fps=3, max_w=320, now=None):
+    """ICD v1.8 §4.15: pedir (o soltar) la cámara del equipo; solo con la vista de cámara abierta."""
+    m = _base("camera", now)
+    m["on"] = bool(on)
+    if on:
+        m.update(fps=int(fps), max_w=int(max_w))
+    return m
 
 
 def encode(msg):
@@ -80,6 +89,24 @@ def apply(msg, link, now=None):
             r, c = msg.get("rutina"), msg.get("cobot")
             link.rutina = r if isinstance(r, dict) else None
             link.cobot = c if isinstance(c, dict) else None
+        cam = msg.get("camera")                         # v1.8
+        link.camera = cam if isinstance(cam, dict) else None
+    elif t == "image":
+        try:
+            data = base64.b64decode(msg["data"])
+            link.image = (int(msg["seq"]), int(msg["w"]), int(msg["h"]), data,
+                          float(msg.get("age_ms") or 0.0))
+            link.image_rx = now
+        except (KeyError, TypeError, ValueError):
+            pass
+    elif t == "cobot_joints":                            # v1.9: gemelo del cobot
+        try:
+            q = [float(v) for v in msg["q"]]
+            if len(q) == 4:
+                link.joints = (q, msg.get("pinza"), float(msg.get("age_ms") or 0.0))
+                link.joints_rx = now
+        except (KeyError, TypeError, ValueError):
+            pass
     elif t == "stop_result":
         target = str(msg.get("target"))
         link.stop_results[target] = (bool(msg.get("success")), str(msg.get("message", "")), now)

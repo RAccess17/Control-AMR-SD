@@ -2,6 +2,24 @@
 
 ## [No publicado]
 ### Añadido
+- **ICD v1.8, cámara del brazo en la Deck (ROS-17, [ADR-0008](docs/decisiones/0008-camara-del-brazo-en-la-deck.md)).**
+  - El puente se suscribe **solo cuando la Deck la pide** a `/camera/image_transport/compressed`, que publica el equipo. Nunca abre `/dev/video*` ni lanza nodos.
+  - Envía cuadros a 5 fps o menos (3 por defecto), reducidos a 320 px de ancho.
+  - Mensajes nuevos: `camera` e `image`, y `state.camera`.
+  - Las salidas del puente pasan por un hilo escritor; los cuadros que no alcanzan a salir se descartan.
+- **ICD v1.9, tres vistas temáticas y gemelo del cobot (ROS-18, [ADR-0009](docs/decisiones/0009-vistas-tematicas-y-gemelo-del-cobot.md)).**
+  - **Vistas:** Y cambia en ciclo entre General, AMR y Cobot:
+    - **General:** lo esencial de todo.
+    - **AMR:** modo manual o autónomo, mapa para elegir destino y radar en grande. Aquí no se pide la cámara.
+    - **Cobot:** gemelo lateral y superior, estado del brazo y cámara en grande.
+  - **Datos del gemelo:** el puente lee `/cobot/joint_states` y envía `cobot_joints` (5 Hz o menos; 1 Hz si no cambia).
+  - **Cálculo:** la Deck aplica la cinemática del equipo (`deck_teleop/cobot.py`). Si un tramo del brazo pasa cerca del cuerpo o del LiDAR, ese tramo se pinta en ámbar.
+- `tools/camara_falsa.py` y `tools/prueba_camara.py` (12/12 OK). `tools/rutina_brazo_falsos.py` ahora publica `joint_states`, y con `--auto` el brazo se mueve. Registro: `docs/pruebas/2026-12-01-v19-camara-gemelo.md`.
+
+### Cambiado
+- La app ya no oscurece la pantalla por inactividad: la duerme el ahorro de energía de la Deck. `[ui] keep_awake_s` (60 s) lo impide solo mientras se usa el mando, que el sistema no cuenta como actividad. Reemplaza a `idle_blank_s`.
+
+### Añadido (v1.7)
 - **ICD v1.7: adaptación a los nodos nuevos del equipo** (`ajuste_mesa`, `rutina`, `brazo_nxp`, cámara; ver `docs/nuc-relevamiento.md`):
   - **ROS-02 por actividad.** Los sticks solo se bloquean si otro nodo **publicó** en `/cmd_vel_nav` en el último segundo, o si la rutina del equipo está ocupada. Antes bastaba con que existiera un publicador, y `ajuste_mesa`/`rutina` siempre tienen uno. El puente distingue su propio eco. Campo nuevo `other_active`.
   - **ROS-14.** La rutina inactiva ya no bloquea las metas de la Deck. Ocupada, sin estado o con Optix conectado, sí las bloquea.

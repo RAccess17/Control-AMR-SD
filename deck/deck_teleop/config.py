@@ -33,9 +33,14 @@ class ControlConfig:
 @dataclass
 class UiConfig:
     enabled: bool = True
-    idle_blank_s: float = 120.0    # OLED: oscurecer tras este tiempo sin tocar el mando
+    keep_awake_s: float = 60.0     # la pantalla no se duerme si el mando se usó hace menos de esto;
+                                   # después decide el ahorro de energía del sistema
     radar_range_m: float = 4.0     # alcance mostrado del LiDAR en la pantalla
     walls: bool = True             # dibujar como paredes los tramos rectos del LiDAR
+    camera: bool = True            # ICD v1.8: mostrar la cámara del equipo (false con WiFi débil)
+    camera_fps: int = 3            # cuadros por segundo con la cámara en grande (1–5)
+    camera_fps_mini: int = 2       # cuadros por segundo con la cámara en miniatura (1–5)
+    camera_max_w: int = 320        # ancho máximo del cuadro (px) que reduce el puente
 
 
 @dataclass
@@ -73,8 +78,14 @@ def validate(cfg):
         raise ValueError("[control] deadzone debe estar en [0, 1)")
     if not 0 <= c.expo <= 1:
         raise ValueError("[control] expo debe estar en [0, 1]")
+    if cfg.ui.keep_awake_s < 0:
+        raise ValueError("[ui] keep_awake_s debe ser >= 0")
     if cfg.ui.radar_range_m <= 0:
         raise ValueError("[ui] radar_range_m debe ser > 0")
+    if not 1 <= cfg.ui.camera_fps <= 5 or not 1 <= cfg.ui.camera_fps_mini <= 5:
+        raise ValueError("[ui] camera_fps y camera_fps_mini deben estar entre 1 y 5")
+    if not 80 <= cfg.ui.camera_max_w <= 1280:
+        raise ValueError("[ui] camera_max_w debe estar entre 80 y 1280")
     # saturar a los techos (ADR-0003, regla 1)
     c.max_linear = min(c.max_linear, CEIL_LINEAR)
     c.max_angular = min(c.max_angular, CEIL_ANGULAR)
