@@ -3,7 +3,7 @@ name = "deck-teleop"
 version = "0.1.0"
 description = "Teleoperación de la base del AMR desde la Steam Deck (SSH + ROS 2 en la NUC)"
 requires-python = ">=3.11"
-dependencies = ["pygame-ce>=2.5"]
+dependencies = ["pygame-ce>=2.5", "numpy>=1.26"]   # numpy: z-buffer del gemelo 3D (ADR-0010)
 
 [project.scripts]
 deck-teleop = "deck_teleop.app:main"

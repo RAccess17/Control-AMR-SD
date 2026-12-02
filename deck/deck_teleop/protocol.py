@@ -1,11 +1,12 @@
-"""Mensajes del ICD v1.9 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
+"""Mensajes del ICD v1.10 (docs/interfaz-teleop.md): JSON por línea, esquema v = 2. Sin E/S."""
 import base64
 import json
 import time
 import zlib
 
 INCOMING = ("ready", "arm_result", "state", "odom", "scan", "map", "pose", "nav",
-            "goal_check_result", "goal_result", "stop_result", "image", "cobot_joints")
+            "goal_check_result", "goal_result", "stop_result", "image", "cobot_joints",
+            "cobot_mode_result", "cobot_result")
 
 SCHEMA_V = 2
 
@@ -41,6 +42,33 @@ def camera(on, fps=3, max_w=320, now=None):
     m["on"] = bool(on)
     if on:
         m.update(fps=int(fps), max_w=int(max_w))
+    return m
+
+
+# ---- ICD v1.10 §4.18: control del cobot (ADR-0005 rev. 2)
+def cobot_mode(on, now=None):
+    m = _base("cobot_mode", now)
+    m["on"] = bool(on)
+    return m
+
+
+def cobot_hold(now=None):
+    return _base("cobot_hold", now)
+
+
+def cobot_stop(now=None):
+    return _base("cobot_stop", now)
+
+
+def cobot_move(mid, xyz, confirmed=False, now=None):
+    m = _base("cobot_move", now)
+    m.update(id=int(mid), xyz=[round(float(v), 1) for v in xyz], confirmed=bool(confirmed))
+    return m
+
+
+def cobot_action(mid, action, now=None):
+    m = _base("cobot_action", now)
+    m.update(id=int(mid), action=str(action))
     return m
 
 
@@ -91,6 +119,8 @@ def apply(msg, link, now=None):
             link.cobot = c if isinstance(c, dict) else None
         cam = msg.get("camera")                         # v1.8
         link.camera = cam if isinstance(cam, dict) else None
+        ctl = msg.get("cobot_ctl")                      # v1.10
+        link.cobot_ctl = ctl if isinstance(ctl, dict) else None
     elif t == "image":
         try:
             data = base64.b64decode(msg["data"])
@@ -107,6 +137,8 @@ def apply(msg, link, now=None):
                 link.joints_rx = now
         except (KeyError, TypeError, ValueError):
             pass
+    elif t == "cobot_mode_result":                       # v1.10
+        link.cobot_ctl = dict(link.cobot_ctl or {}, mode=bool(msg.get("on")))
     elif t == "stop_result":
         target = str(msg.get("target"))
         link.stop_results[target] = (bool(msg.get("success")), str(msg.get("message", "")), now)

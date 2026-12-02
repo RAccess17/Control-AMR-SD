@@ -5,10 +5,16 @@ con el tiempo. La app no oscurece la pantalla por su cuenta: la duerme el ahorro
 sistema. Solo se impide mientras el mando se usó hace menos de `keep_awake_s` (el mando no cuenta
 como actividad para el sistema).
 """
+import importlib.util
 import math
+import threading
 import time
 
 import pygame
+
+# z-buffer del gemelo 3D (ADR-0010 rev.); sin numpy se usa el orden del pintor
+HAY_NUMPY = importlib.util.find_spec("numpy") is not None
+RES_ZBUFFER = 1.5        # supermuestreo: el z-buffer se calcula a 1.5× y se reduce (menos aliasing)
 
 NEGRO = (0, 0, 0)
 GRIS = (150, 150, 150)
@@ -45,12 +51,20 @@ TUTORIAL = [
         "X sin ventana abierta: cancela tu meta en curso",
         "Si Optix u otra computadora usa Nav2, la Deck no puede mandar metas",
     ]),
+    ("Modo brazo", [
+        "View 1 s (LB suelto, base quieta): entrar / salir del modo brazo",
+        "Sticks: mueven el brazo fantasma (verde = se puede, rojo = no)",
+        "LB + A: ir al fantasma · LB + cruceta / gatillos: pasos cortos",
+        "Soltar LB a medio movimiento: el brazo se congela (Start 1.5 s: rearmar)",
+        "LB + RB 0.5 s + A / X: abrir / cerrar pinza",
+        "Botón trasero 0.5 s: guardar punto · tocar la lista: elegir",
+    ]),
     ("Seguridad", [
         "Soltar LB o pulsar B detiene el robot de inmediato",
         "Si la conexión se cae, el robot se detiene solo",
         "Gate en FAULT: revisa el robot y pulsa Start para rearmar",
         "Con Nav2 en marcha los sticks no mueven el robot",
-        "Sin tocar nada 2 min, la pantalla se apaga (OLED); toca para volver",
+        "La pantalla se duerme sola (ahorro de energía de la Deck)",
         "Pruebas sin robot: icono «Teleop AMR (prueba)»",
     ]),
 ]
@@ -80,6 +94,15 @@ class Ui:
         self._map_scaled_cache = {}       # (ancho, alto) -> Surface escalada
         self.deck_battery = None          # (porcentaje, cargando) de la Deck; lo actualiza la app
         self.planner = None               # GoalPlanner (ADR-0006 B); lo asigna la app
+        self.arm = None                   # ArmControl (ICD v1.10); lo asigna la app
+        from .gemelo3d import Camara
+        self.cam3d = Camara("ISO")        # cámara del gemelo 3D grande (ADR-0010)
+        self.cam3d_mini = Camara("ISO")   # miniatura de la vista General (fija)
+        self.twin_rect = pygame.Rect(30, 108, 600, 400)
+        self.vista_rects = {n: pygame.Rect(30 + i * 100, 518, 90, 40) for i, n in enumerate(("ISO", "Lado", "Arriba"))}
+        self.zoom_rects = {"+": pygame.Rect(30, 568, 60, 40), "-": pygame.Rect(100, 568, 60, 40)}
+        self.point_rects = []             # (índice, Rect) de la lista de puntos (modo BRAZO)
+        self._fingers = {}                # dedos sobre el gemelo: id -> (x, y)
         self._map_geom = None             # (x0, y0, px_por_celda, mapa) del mapa completo dibujado
 
     def toggle_view(self):
@@ -163,7 +186,7 @@ class Ui:
         else:
             self._text(self.f_small, "Sin mapa", GRIS_OSC, 460, 290, ox, oy)
         self._seccion(850, 250, 410, 480, "Cobot", ox, oy)
-        self._gemelo_lateral(link, pygame.Rect(860, 268, 390, 190), ox, oy, mini=True)
+        self._gemelo3d(link, pygame.Rect(860, 268, 390, 190), ox, oy, self.cam3d_mini, mini=True)
         self._panel_camara(link, pygame.Rect(860, 468, 300, 169), ox, oy, mini=True)
         self._texto_brazo(link, 862, 690, ox, oy)
 
@@ -185,11 +208,21 @@ class Ui:
         self._radar(link, output, ox, oy, centro=(1000, 440), rad=180)
 
     def _vista_cobot(self, link, ox, oy):
-        """3. Cobot: gemelo virtual (lateral y superior), estado del brazo y cámara en grande."""
-        self._seccion(20, 90, 620, 640, "Cobot  (gemelo virtual, solo lectura)", ox, oy)
-        self._gemelo_lateral(link, pygame.Rect(30, 108, 600, 400), ox, oy, mini=False)
-        self._gemelo_superior(link, pygame.Rect(30, 520, 260, 200), ox, oy)
-        self._estado_brazo(link, 310, 525, ox, oy)
+        """3. Cobot: gemelo 3D (ADR-0010), estado del brazo y cámara; en modo BRAZO, los puntos y ayuda."""
+        modo = bool(link.cobot_ctl and link.cobot_ctl.get("mode"))
+        titulo = "Cobot  (modo BRAZO)" if modo else "Cobot  (gemelo 3D: arrastra para girar)"
+        self._seccion(20, 90, 620, 640, titulo, ox, oy)
+        self._gemelo3d(link, self.twin_rect, ox, oy, self.cam3d, fantasma=modo)
+        for n, r in list(self.vista_rects.items()) + list(self.zoom_rects.items()):
+            pygame.draw.rect(self.screen, GRIS_OSC, r.move(ox, oy), 1, border_radius=8)
+            tw = self.f_small.size(n)[0]
+            self._text(self.f_small, n, GRIS, r.x + (r.w - tw) // 2, r.y + 10, ox, oy)
+        self._estado_brazo(link, 340, 522, ox, oy)
+        if modo:
+            self._seccion(660, 90, 600, 300, "Cámara del brazo", ox, oy)
+            self._panel_camara(link, pygame.Rect(670, 108, 400, 225), ox, oy, mini=False)
+            self._panel_brazo(link, 660, 405, 600, 325, ox, oy)
+            return
         self._seccion(660, 90, 600, 440, "Cámara del brazo", ox, oy)
         self._panel_camara(link, pygame.Rect(670, 108, 580, 326), ox, oy, mini=False)
         self._panel_conexion(link, 660, 545, 600, 185, ox, oy)
@@ -294,102 +327,197 @@ class Ui:
             return [float(v) for v in link.cobot["q"]], True
         return None, False
 
-    def _gemelo_lateral(self, link, area, ox, oy, mini):
-        """Vista lateral (plano x-z del robot): piso, cuerpo del AMR, LiDAR y el brazo."""
+    def _gemelo3d(self, link, area, ox, oy, cam, mini=False, fantasma=False):
+        """Gemelo 3D (ADR-0010): piso, AMR, LiDAR y brazo; en modo BRAZO, el fantasma del cursor."""
+        from . import cobot, gemelo3d
         area = area.move(ox, oy)
-        x_min, x_max, z_min, z_max = -0.95, 0.95, -0.03, 1.2
-        k = min(area.w / (x_max - x_min), area.h / (z_max - z_min))
-        x0 = area.x + (area.w - (x_max - x_min) * k) / 2
-        y0 = area.bottom - (area.h - (z_max - z_min) * k) / 2
-
-        def P(x, z):
-            return int(x0 + (x - x_min) * k), int(y0 - (z - z_min) * k)
-
-        self.screen.set_clip(area)          # una pose extrema no se sale del panel
-        try:
-            self._gemelo_lateral_dibujo(link, area, ox, oy, mini, P)
-        finally:
-            self.screen.set_clip(None)
-
-    def _gemelo_lateral_dibujo(self, link, area, ox, oy, mini, P):
-        from . import cobot
-        x_min, x_max = -0.95, 0.95
-
-        pygame.draw.line(self.screen, GRIS_OSC, P(x_min, 0.0), P(x_max, 0.0), 1)          # piso
-        for nombre, xa, xb, za, zb in cobot.CUERPO:
-            pa, pb = P(xa, zb), P(xb, za)
-            col = AZUL if nombre == "LiDAR" else GRIS_OSC
-            pygame.draw.rect(self.screen, col, (pa[0], pa[1], pb[0] - pa[0], pb[1] - pa[1]), 1)
-        for xr in (-0.212, 0.212):                                                          # ruedas
-            pygame.draw.circle(self.screen, GRIS_OSC, P(xr, 0.103), P(xr, 0.0)[1] - P(xr, 0.103)[1], 1)
-        if not mini:
-            lx, lz = cobot.LIDAR
-            self._text(self.f_small, "LiDAR", AZUL, P(lx, lz)[0] + 14 - ox, P(lx, lz)[1] - 30 - oy, ox, oy)
+        escala = min(area.w / 1.45, area.h / 1.05)
+        p = cam.proyector(area.centerx, area.centery + area.h * 0.05, escala)
         q, fresco = self._q_brazo(link)
-        if q is None:
-            self._text(self.f_small, "Sin datos del brazo", AMBAR, area.x + 10 - ox, area.y + 6 - oy, ox, oy)
-            return
-        pts = cobot.lateral(q)
-        cerca = cobot.tramos_cerca(q)
-        base = pts[0]
-        pygame.draw.line(self.screen, GRIS_OSC, P(*base), P(*pts[1]), 6 if not mini else 4)   # pedestal-hombro
-        for i in range(3):
-            col = GRIS if fresco else GRIS_OSC
-            if fresco and i in cerca:
-                col = AMBAR
-            pygame.draw.line(self.screen, col, P(*pts[i + 1]), P(*pts[i + 2]), 7 if not mini else 4)
-        for p in pts[1:4]:
-            pygame.draw.circle(self.screen, NEGRO, P(*p), 7 if not mini else 4)
-            pygame.draw.circle(self.screen, GRIS if fresco else GRIS_OSC, P(*p), 7 if not mini else 4, 2)
-        # pinza: dos dedos en la punta, abiertos o cerrados
-        (xa, za), (xb, zb) = pts[3], pts[4]
-        ang = math.atan2(zb - za, xb - xa)
         pinza = (link.joints[1] if link.joints else None) or ((link.cobot or {}).get("pinza"))
-        abre = 0.45 if str(pinza).lower().startswith("abiert") else 0.15
-        largo = 0.06
-        for s_ in (1, -1):
-            a = ang + s_ * abre
-            pygame.draw.line(self.screen, GRIS if fresco else GRIS_OSC, P(xb, zb),
-                             P(xb + largo * math.cos(a), zb + largo * math.sin(a)), 3)
-        if not fresco:
-            self._text(self.f_small, "Sin datos recientes del brazo", AMBAR,
-                       area.x + 10 - ox, area.y + 6 - oy, ox, oy)
-        elif cerca and not mini:
-            self._text(self.f_small, "Ámbar: tramo a < 5 cm del cuerpo o del LiDAR (solo aviso)", AMBAR,
-                       area.x + 10 - ox, area.y + 6 - oy, ox, oy)
-
-    def _gemelo_superior(self, link, area, ox, oy):
-        """Vista superior (frente arriba, como el radar): contorno del AMR y giro del brazo (q1)."""
-        self._text(self.f_small, "Desde arriba", GRIS_OSC, area.x, area.y - 4, ox, oy)
-        area = area.move(ox, oy + 20)
-        area.h -= 20
-        alcance = 0.9
-        k = min(area.w, area.h) / (2 * alcance)
-        cx, cy = area.centerx, area.centery
-
-        def P(x, y):                       # x adelante → arriba; y izquierda → izquierda
-            return int(cx - y * k), int(cy - x * k)
-
+        abierta = str(pinza).lower().startswith("abiert")
         self.screen.set_clip(area)
         try:
-            self._gemelo_superior_dibujo(link, P)
+            for k in range(-6, 10):                                   # piso: rejilla de 10 cm
+                a, b = p(k / 10, -0.6, 0)[:2], p(k / 10, 0.6, 0)[:2]
+                pygame.draw.line(self.screen, (28, 28, 28), a, b, 1)
+            for k in range(-6, 7):
+                a, b = p(-0.6, k / 10, 0)[:2], p(0.9, k / 10, 0)[:2]
+                pygame.draw.line(self.screen, (28, 28, 28), a, b, 1)
+            # colores del AMR real (fotos del 2026-12-02), algo apagados para el OLED
+            base = {"aluminio": (125, 128, 135), "mdf": (150, 118, 80), "lidar": (34, 34, 37), "negro": (48, 48, 50),
+                    "boton_azul": (70, 120, 200),
+                    "estop": (175, 45, 40), "amarillo": (175, 145, 40), "rueda": (38, 38, 40),
+                    "rodillo": (185, 185, 180), "rodillo_sombra": (120, 120, 116),
+                    "rodillo_negro": (62, 62, 65), "aluminio_brazo": (160, 163, 170), "blanco": (200, 200, 196),
+                    "negro_brazo": (45, 45, 48), "pinza": (52, 52, 55), "cerca": AMBAR}
+
+            def color(tono, k):
+                k *= 0.5 if not fresco and tono in gemelo3d.TONOS_BRAZO else 1.0
+                return tuple(max(1, min(255, int(c * k))) for c in base[tono])   # (0, 0, 0) es el fondo
+            clave = (id(cam), area.size, None if q is None else tuple(round(v, 1) for v in q), abierta, fresco,
+                     round(cam.yaw, 2), round(cam.pitch, 2), round(cam.dist, 3))
+            surf = self._zbuffer(cam, clave, area, escala, q, abierta, color) if HAY_NUMPY else None
+            if surf is not None:
+                self.screen.blit(surf, area.topleft)
+            else:                                 # sin numpy (o la primera imagen aún no está): orden del pintor
+                self._pintor(cam, clave, p, q, abierta, color, mini)
+            if fantasma and self.arm is not None and self.arm.cursor is not None:
+                self._fantasma(link, p)
         finally:
             self.screen.set_clip(None)
-
-    def _gemelo_superior_dibujo(self, link, P):
-        from . import cobot
-
-        r = [P(0.285, 0.1675), P(0.285, -0.1675), P(-0.285, -0.1675), P(-0.285, 0.1675)]
-        pygame.draw.polygon(self.screen, GRIS_OSC, r, 1)
-        pygame.draw.polygon(self.screen, GRIS_OSC, [P(0.32, 0), P(0.26, 0.04), P(0.26, -0.04)])   # frente
-        q, fresco = self._q_brazo(link)
         if q is None:
+            self._text(self.f_small, "Sin datos del brazo", AMBAR, area.x + 10 - ox, area.y + 6 - oy, ox, oy)
+        elif not fresco:
+            self._text(self.f_small, "Sin datos recientes del brazo", AMBAR, area.x + 10 - ox, area.y + 6 - oy, ox, oy)
+        elif not mini and cobot.tramos_cerca(q):
+            self._text(self.f_small, "Ámbar: tramo a < 5 cm del cuerpo o del LiDAR", AMBAR,
+                       area.x + 10 - ox, area.y + 6 - oy, ox, oy)
+
+    def _zbuffer(self, cam, clave, area, escala, q, abierta, color):
+        """Imagen del gemelo con z-buffer (gemelo3d.rasterizar) calculada en un hilo aparte, para que el ciclo
+        de control (deadman, cobot_hold) nunca espere al dibujo. Devuelve la última imagen terminada."""
+        from . import gemelo3d
+        st = self.__dict__.setdefault("_zb", {}).setdefault(id(cam), {"clave": None, "surf": None,
+                                                                       "hilo": None, "listo": None})
+        if st["listo"] is not None:                       # convertir en el hilo principal
+            k, img = st["listo"]
+            st["listo"] = None
+            s_ = pygame.surfarray.make_surface(img.swapaxes(0, 1))
+            if s_.get_size() != area.size:
+                s_ = pygame.transform.smoothscale(s_, area.size)
+            s_.set_colorkey((0, 0, 0))
+            st["clave"], st["surf"] = k, s_
+        hilo = st["hilo"]
+        if st["clave"] != clave and (hilo is None or not hilo.is_alive()):
+            # se dibuja respecto al área sin el desplazamiento del OLED; la imagen se pega donde esté el área
+            w, h = area.size
+            p0 = cam.proyector(w / 2, h / 2 + h * 0.05, escala)
+            piezas = gemelo3d.escena(q, abierta, trozos=False)
+            cam_copia = gemelo3d.Camara()
+            cam_copia.yaw, cam_copia.pitch, cam_copia.dist = cam.yaw, cam.pitch, cam.dist
+
+            def trabajo():
+                img = gemelo3d.rasterizar(piezas, p0, cam_copia, 0, 0, w, h, color, res=RES_ZBUFFER)
+                st["listo"] = (clave, img)
+            st["hilo"] = threading.Thread(target=trabajo, daemon=True)
+            st["hilo"].start()
+        return st["surf"]
+
+    def _pintor(self, cam, clave, p, q, abierta, color, mini):
+        """Respaldo sin numpy: orden del pintor por pieza (puede fallar donde las piezas se cruzan)."""
+        from . import gemelo3d
+        cache = self.__dict__.setdefault("_g3d_cache", {})
+        if cache.get(id(cam), (None,))[0] != clave:
+            cache[id(cam)] = (clave, gemelo3d.proyectar(gemelo3d.escena(q, abierta), p, cam))
+        for it in cache[id(cam)][1]:
+            if it[0] == "esfera":
+                continue
+            _, pts, tono, brillo = it
+            col = color(tono, brillo)
+            pygame.draw.polygon(self.screen, col, pts)
+            if not mini and tono in ("aluminio", "mdf", "negro"):
+                pygame.draw.polygon(self.screen, tuple(int(c * 0.6) for c in col), pts, 1)
+
+    def _fantasma(self, link, p):
+        """Brazo fantasma en el cursor: verde si el puente lo aceptaría, rojo si no (ROS-19)."""
+        from . import cobot
+        ok, motivo, qg = self.arm.cursor_check(link)
+        col = VERDE if ok else ROJO
+        x, y, z = (v / 1000.0 for v in self.arm.cursor)
+        bx, by, bz = cobot.BASE_EN_ROBOT
+        meta = p(bx + x, by + y, bz + z)[:2]
+        if qg is not None:
+            pts = [p(*v)[:2] for v in cobot.puntos_3d(qg)]
+            pygame.draw.lines(self.screen, col, False, pts, 3)
+            for v in pts[1:4]:
+                pygame.draw.circle(self.screen, col, v, 5, 2)
+        pygame.draw.circle(self.screen, col, meta, 9, 2)
+        pygame.draw.line(self.screen, col, (meta[0] - 14, meta[1]), (meta[0] + 14, meta[1]), 1)
+        pygame.draw.line(self.screen, col, (meta[0], meta[1] - 14), (meta[0], meta[1] + 14), 1)
+
+    def _panel_brazo(self, link, x, y, w, h, ox, oy):
+        """Modo BRAZO: cursor, lista de puntos (tocar para elegir), último resultado y controles."""
+        from . import armctl
+        a = self.arm
+        self._seccion(x, y, w, h, "Modo BRAZO", ox, oy)
+        if a is None:
             return
-        pts = cobot.superior(q)
-        col = GRIS if fresco else GRIS_OSC
-        for i in range(1, 4):
-            pygame.draw.line(self.screen, col, P(*pts[i]), P(*pts[i + 1]), 4)
-        pygame.draw.circle(self.screen, col, P(*pts[0]), 5, 2)
+        ok, motivo, _ = a.cursor_check(link)
+        cur = a.cursor
+        txt = (f"Fantasma: x {cur[0]:.0f}  y {cur[1]:.0f}  z {cur[2]:.0f} mm" if cur else "Fantasma: sin datos")
+        self._text(self.f_small, txt, GRIS, x + 14, y + 20, ox, oy)
+        self._text(self.f_small, "se puede ir (LB + A)" if ok else f"no: {motivo}", VERDE if ok else ROJO,
+                   x + 14, y + 46, ox, oy)
+        # lista de puntos: 0 = pose de trabajo
+        nombres = [armctl.TRABAJO] + [p["name"] for p in a.points]
+        self.point_rects = []
+        for i, n in enumerate(nombres[:8]):
+            r = pygame.Rect(x + 14 + (i % 4) * 146, y + 80 + (i // 4) * 48, 138, 40)
+            self.point_rects.append((i, r))
+            sel = a.selected == i
+            pygame.draw.rect(self.screen, VERDE if sel else GRIS_OSC, r.move(ox, oy), 2 if sel else 1, border_radius=8)
+            etiqueta = "Trabajo" if i == 0 else n
+            tw = self.f_small.size(etiqueta)[0]
+            self._text(self.f_small, etiqueta, GRIS, r.x + (r.w - tw) // 2, r.y + 10, ox, oy)
+        if a.message and time.monotonic() - a.message[2] < 15:
+            col = {"verde": VERDE, "rojo": ROJO, "ambar": AMBAR, "azul": AZUL, "gris": GRIS}[a.message[1]]
+            texto = a.message[0]
+            self._text(self.f_small, texto[:52], col, x + 14, y + 180, ox, oy)
+            if len(texto) > 52:
+                self._text(self.f_small, texto[52:104], col, x + 14, y + 204, ox, oy)
+        if a.confirm:
+            pygame.draw.rect(self.screen, AMBAR, (x + 8 + ox, y + 174 + oy, w - 16, 56), 2, border_radius=8)
+        for i, l in enumerate(("LB + A: ir al fantasma   ·   LB + cruceta / LT RT: pasos cortos",
+                               "R3: fantasma al brazo   ·   botón trasero 0.5 s: guardar punto",
+                               "X 1 s: borrar el punto elegido   ·   View 1 s: salir del modo")):
+            self._text(self.f_small, l, GRIS_OSC, x + 14, y + 236 + i * 26, ox, oy)
+
+    def handle_cobot_touch(self, ev, link, now):
+        """Vista Cobot: botones ISO / Lado / Arriba, lista de puntos y cámara del gemelo (arrastrar, pellizcar)."""
+        if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP) \
+                and getattr(ev, "touch", False):
+            return                                    # SDL duplica los toques como mouse: usar FINGER*
+        fid = getattr(ev, "finger_id", "mouse")
+        if ev.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+            pos = (ev.x * self.w, ev.y * self.h)
+        elif ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+            pos = ev.pos
+        else:
+            return
+        if ev.type in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN):
+            for n, r in self.vista_rects.items():
+                if r.collidepoint(pos):
+                    self.cam3d.vista(n)
+                    return
+            for n, r in self.zoom_rects.items():
+                if r.collidepoint(pos):
+                    self.cam3d.zoom(1.25 if n == "+" else 0.8)
+                    return
+            if link.cobot_ctl and link.cobot_ctl.get("mode") and self.arm is not None:
+                for i, r in self.point_rects:
+                    if r.collidepoint(pos):
+                        self.arm.select(i, link, now)
+                        return
+            if self.twin_rect.collidepoint(pos):
+                self._fingers[fid] = pos
+            return
+        if ev.type in (pygame.FINGERUP, pygame.MOUSEBUTTONUP):
+            self._fingers.pop(fid, None)
+            return
+        if fid not in self._fingers:
+            return
+        if len(self._fingers) >= 2:                   # pellizco: acercar / alejar
+            otros = [v for k, v in self._fingers.items() if k != fid]
+            d0 = math.dist(self._fingers[fid], otros[0])
+            d1 = math.dist(pos, otros[0])
+            if d0 > 10:
+                self.cam3d.zoom(d1 / d0)
+        else:
+            dx = pos[0] - self._fingers[fid][0]
+            dy = pos[1] - self._fingers[fid][1]
+            self.cam3d.orbitar(-dx * 0.4, dy * 0.3)
+        self._fingers[fid] = pos
 
     def _estado_brazo(self, link, x, y, ox, oy):
         """Columna de texto: estado de brazo_nxp, ángulos y el último paro (solo lectura)."""
@@ -565,6 +693,10 @@ class Ui:
                            caja.x + 24, caja.y + 120, 0, 0)
 
     def _ayuda(self, link, y_txt, ox, oy):
+        if link.cobot_ctl and link.cobot_ctl.get("mode"):
+            self._text(self.f_small, f"MODO BRAZO   LB: deadman   B: paro   View 1 s: salir   {y_txt}   "
+                       "Salir: tocar o View + X 2 s", GRIS_OSC, 50, self.h - 40, ox, oy)
+            return
         extra = f"   |   descartados: {link.dropped}" if link.dropped else ""
         wd = "   |   watchdog" if link.watchdog else ""
         self._text(self.f_small, f"Start: armar   LB: mover   B: paro   {y_txt}   "

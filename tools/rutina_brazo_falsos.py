@@ -7,6 +7,7 @@
 - Publica `/cobot/joint_states` (q1..q4) a 10 Hz para el gemelo de la Deck (ICD v1.9): quieto en la
   pose de transporte, o con `--auto` moviéndose despacio alrededor de ella.
 - `--auto`: no lee stdin (sirve en segundo plano) y corre `segundos` (por defecto 600).
+- `--sin-brazo`: solo la rutina (para usarlo junto con `brazo_nxp_falso.py`, ICD v1.10).
 - Órdenes por stdin, una por línea: `ocupada`, `libre`, `publicar` (manda 0.05 m/s a 10 Hz en
   `/cmd_vel_nav`, como si otro nodo moviera el robot), `callar`, `salir`.
 - Imprime `LLAMADO <servicio>` cada vez que alguien llama a un servicio de paro.
@@ -61,6 +62,8 @@ def main():
         pub_r.publish(String(data=json.dumps({"ocupado": st["ocupado"], "paso": st["paso"],
                                               "ultimo": "", "ok": None, "ciclos": 0,
                                               "correccion_mm": None})))
+        if "--sin-brazo" in sys.argv:
+            return
         pub_c.publish(String(data="homing=True homing_nxp=True en_trabajo=True ocupado=False "
                                   "pinza=cerrada paro_amr=False q=[0.0 -27.0 -2.1 0.0] "
                                   f"ultimo={st['ultimo']}"))
@@ -83,11 +86,13 @@ def main():
         res.success, res.message = True, st["ultimo"]
         return res
 
+    sin_brazo = "--sin-brazo" in sys.argv
     n.create_service(Trigger, "/rutina/detener", detener_rutina)
-    n.create_service(Trigger, "/cobot/detener", detener_cobot)
+    if not sin_brazo:
+        n.create_service(Trigger, "/cobot/detener", detener_cobot)
+        n.create_timer(0.1, articulaciones)
     n.create_timer(0.5, estado)
     n.create_timer(0.1, mover)
-    n.create_timer(0.1, articulaciones)
 
     salir = threading.Event()
 

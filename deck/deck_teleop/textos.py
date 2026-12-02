@@ -12,6 +12,8 @@ def estado_barra(safety_state, link):
     publicador de /cmd_vel_nav) o la rutina del equipo está ocupada, no se pide «mantén LB» porque
     los sticks están bloqueados."""
     from .models import motion_blocked
+    if safety_state not in ("ESTOP", "DISCONNECTED") and link.cobot_ctl and link.cobot_ctl.get("mode"):
+        return "MODO BRAZO", "azul"                      # ICD v1.10: los sticks mueven el cursor
     if safety_state in ("ESTOP", "DISCONNECTED") or not motion_blocked(link):
         return TEXTO_ESTADO.get(safety_state, safety_state), TONO_ESTADO.get(safety_state, "gris")
     if link.rutina and link.rutina.get("ocupado"):

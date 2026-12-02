@@ -12,6 +12,7 @@ class GamepadState:
     rx: float = 0.0
     ry: float = 0.0
     buttons: frozenset = field(default_factory=frozenset)   # nombres SDL presionados
+    # gatillos como botones: "lefttrigger"/"righttrigger" están en `buttons` si pasan de la mitad
 
     def pressed(self, name):
         return name in self.buttons
@@ -48,6 +49,7 @@ class LinkStatus:
     image_rx: float | None = None
     joints: tuple | None = None        # ICD v1.9: (q1..q4 en grados, pinza, age_ms)
     joints_rx: float | None = None
+    cobot_ctl: dict | None = None      # ICD v1.10: mode, busy, cmd_channel, blocked_reason
     dropped: int = 0
     watchdog: bool = False
     last_message: str = ""

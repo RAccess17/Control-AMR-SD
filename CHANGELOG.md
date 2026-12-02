@@ -2,6 +2,31 @@
 
 ## [No publicado]
 ### Añadido
+- **ICD v1.10: control seguro del cobot desde la Deck** (ROS-19; [ADR-0005](docs/decisiones/0005-modo-brazo-teaching.md) rev. 2). Probado en el dominio 99 (23/23) y con el acuerdo del equipo; **aún no se ha movido el brazo real**.
+  - **Modo BRAZO:**
+    - se entra y se sale manteniendo View 1 s; al entrar, la base se desarma y deja de recibir velocidades;
+    - los sticks mueven un **brazo fantasma** en el gemelo (verde si se puede, rojo si no);
+    - **LB + A** va al fantasma, y **LB + cruceta/gatillos** da pasos cortos (2° o 1 cm);
+    - **LB + RB + A/X** abre o cierra la pinza; la lista táctil lleva a la pose de trabajo o a puntos enseñados (se guardan con un botón trasero sostenido 0.5 s);
+    - **Start 1.5 s** con confirmación rearma el brazo tras un paro.
+  - **Seguridad en el puente:**
+    - **Lista blanca:** a `/cobot/cmd` solo `xyz` con números validados (alcance, límites y distancia al cuerpo o al LiDAR), con la misma cinemática que la Deck (`cobot.py`). Servicios: solo `pinza_*`, `trabajo` y `rearmar`.
+    - **Deadman del brazo:** `cobot_hold` cada 100 ms; si se suelta LB, faltan 0.5 s de hold, llega B o se cierra la sesión con un movimiento en curso, se llama a `/cobot/detener`.
+    - **Prioridad del equipo:** si la rutina se ocupa o aparece Nav2 u Optix, el puente sale solo del modo sin tocar nada del equipo.
+  - Mensajes `cobot_mode`, `cobot_hold`, `cobot_stop`, `cobot_move`, `cobot_action`, `cobot_mode_result`, `cobot_result` y `state.cobot_ctl`.
+- **Gemelo del cobot en 3D** ([ADR-0010](docs/decisiones/0010-gemelo-3d.md)):
+  - se dibuja por software con pygame, con caras sombreadas y una cámara orbital (arrastrar, pellizcar y botones ISO / Lado / Arriba);
+  - los tramos son cilindros, unidos por esferas en las juntas;
+  - se pinta pieza por pieza, ordenada con planos separadores entre las piezas que se tocan en pantalla, y la cámara no baja del piso. Así ya no se ven aristas de abajo ni el chasis tapa las ruedas al girar;
+  - el modelo sale de las fotos del AMR: chasis sólido de aluminio, caja de MDF con el LiDAR negro, el paro de emergencia atrás a la izquierda junto al brazo, los tres fusibles y el botón azul, pedestal negro, ruedas mecanum (rodillos blancos en la delantera izquierda y la trasera derecha, negros en las otras dos), motores en carcasas blancas; en hombro y codo, placa hexagonal y funda negras a la salida y «bota» blanca en el codo (el tubo de q2 entra bajo el motor, desfasado 13.091° como en la DH); muñeca con bloque blanco y abrazadera hexagonal, cuerpo giratorio blanco con el soporte vertical del hombro, y la pinza con la cámara;
+  - zoom real (pellizcar o los botones + y -);
+  - **z-buffer con numpy** en un hilo aparte, con supermuestreo a 1.5× contra el aliasing: ninguna pieza se dibuja encima de otra que está más cerca. El ciclo dibuja la vista en 1.9 ms y la imagen tarda unos 33 ms en el hilo. Sin numpy se usa el orden del pintor. Reemplaza las vistas 2D;
+  - los tubos van lado a lado, como en el brazo real: cada uno sale de una abrazadera al costado del motor y ninguno atraviesa una carcasa.
+- **Dependencia nueva en la Deck:** numpy (instalado en `~/deck-teleop-venv`).
+- `tools/brazo_nxp_falso.py`: imita la consola de la NXP (`xyz`, paro con `!` hasta `rearmar`, «Ocupado», pinza, trabajo). `tools/prueba_v110.py` es la prueba integrada del dominio 99, pendiente de correr. `rutina_brazo_falsos.py` agrega `--sin-brazo`.
+- `--dry-run` simula el brazo (modo, movimientos a 20 °/s, paro y rearme) para probar la pantalla sin la NUC.
+
+### Añadido (v1.8 y v1.9)
 - **ICD v1.8, cámara del brazo en la Deck (ROS-17, [ADR-0008](docs/decisiones/0008-camara-del-brazo-en-la-deck.md)).**
   - El puente se suscribe **solo cuando la Deck la pide** a `/camera/image_transport/compressed`, que publica el equipo. Nunca abre `/dev/video*` ni lanza nodos.
   - Envía cuadros a 5 fps o menos (3 por defecto), reducidos a 320 px de ancho.

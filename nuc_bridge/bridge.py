@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.9).
+"""Puente de teleoperación Steam Deck → ROS 2 (lado NUC), según docs/interfaz-teleop.md (ICD v1.10).
 
 Lo lanza la propia sesión SSH de la Deck; vive solo mientras dura la sesión.
 - stdin:  líneas JSON de la Deck (`cmd`, `estop`, `arm`).
@@ -25,6 +25,13 @@ import sys
 import threading
 import time
 import zlib
+
+# ROS-19: cinemática del cobot (copia exacta de deck/deck_teleop/cobot.py, solo matemática), junto a este archivo
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import cobot
+except ImportError:          # sin cobot.py no hay control del brazo (el resto funciona igual)
+    cobot = None
 
 SCHEMA_V = 2
 MAX_LINEAR = 0.35     # m/s, techo bajo los 0.40 del gate (ADR-0003)
@@ -77,7 +84,13 @@ CAMERA_MAX_W_DEFAULT = 320
 IMAGE_MAX_BYTES = 80_000
 JOINTS_PERIOD_S = 0.2     # ROS-18: cobot_joints ≤ 5 Hz
 JOINTS_KEEPALIVE_S = 1.0  # … y al menos 1 Hz aunque no cambie
-JOINTS_MIN_DELTA = 0.2    # grados: cambio mínimo para enviar antes del segundo  # ROS-17: JPEG más grande (sin poder reescalar) ⇒ no se envía
+JOINTS_MIN_DELTA = 0.2    # grados: cambio mínimo para enviar antes del segundo
+ARM_HOLD_FRESH_S = 0.30   # ROS-19: cobot_move / cobot_action solo con un cobot_hold más reciente que esto
+ARM_HOLD_LOST_S = 0.50    # ROS-19: sin cobot_hold este tiempo con algo propio en curso ⇒ /cobot/detener
+ARM_MOVE_TIMEOUT_S = 90.0  # igual que timeout_mover_s de brazo_nxp
+ARM_ACTIONS = ("pinza_abrir", "pinza_cerrar", "trabajo", "rearmar")   # lista blanca de servicios
+OWN_DONE_GRACE_S = 0.7    # /cobot/estado va a 2 Hz: tras terminar una orden propia, su `ocupado=True` llega atrasado
+  # ROS-17: JPEG más grande (sin poder reescalar) ⇒ no se envía
 NAV_PERIOD_S = 0.5    # ROS-13: nav ≤ 2 Hz
 NAV_PATH_MAX = 60
 GOAL_STATUS = {0: None, 1: "ACCEPTED", 2: "EXECUTING", 3: "CANCELING", 4: "SUCCEEDED",
@@ -296,6 +309,8 @@ class BridgeCore:
     ("call", "arm" | "disarm")  llamar al servicio del gate
     ("stop", "cobot" | "rutina")  ROS-15: llamar a /cobot/detener o /rutina/detener
     ("camera", True | False)    ROS-17: crear / destruir la suscripción a la cámara
+    ("arm_cmd", "xyz …")        ROS-19: publicar en /cobot/cmd (solo texto armado aquí, lista blanca)
+    ("arm_srv", (id, acción))   ROS-19: llamar a /cobot/<acción> (solo ARM_ACTIONS)
     ("send", dict)              escribir una línea JSON hacia la Deck
     """
 
@@ -351,6 +366,12 @@ class BridgeCore:
         self.image_seq = 0
         self.last_joints_tx = None             # ROS-18
         self.last_joints_q = None
+        self.q_now = None                      # ROS-19: últimos q1..q4 (grados), aunque no se envíen
+        self.arm_mode = False                  # ROS-19
+        self.arm_busy = None                   # {"id", "kind": "move"|"action", "what", "t"}
+        self.last_hold = None
+        self.cmd_channel = False               # /cobot/cmd tiene suscriptor (permitir_cmd_texto)
+        self.own_done_t = None                 # cuándo terminó la última orden propia del brazo
 
     # ------------------------------------------------------------ salida inicial
     def ready(self):
@@ -373,7 +394,8 @@ class BridgeCore:
             log(f"descartado (v desconocido): {str(line)[:80]!r}")
             return None
         if msg.get("t") not in ("cmd", "estop", "arm", "goal_check", "goal_send", "goal_cancel",
-                                "camera"):
+                                "camera", "cobot_mode", "cobot_hold", "cobot_stop", "cobot_move",
+                                "cobot_action"):
             log(f"descartado (t desconocido): {str(line)[:80]!r}")
             return None
         return msg
@@ -405,6 +427,8 @@ class BridgeCore:
                 actions += self.on_goal_msg(msg)
             elif msg["t"] == "camera":
                 actions += self.on_camera(msg)
+            elif msg["t"].startswith("cobot_"):
+                actions += self.on_arm_msg(msg, now)
         if best is not None:
             actions += self.on_cmd(best, now)
         return actions
@@ -417,7 +441,7 @@ class BridgeCore:
         self.last_seq = seq
         self.last_cmd_rx = now
         self.watchdog_fired = False
-        if self.estop or not self.session_armed or self.motion_blocked:
+        if self.estop or not self.session_armed or self.motion_blocked or self.arm_mode:
             return []
         cmd = saturate(msg)
         self.moving = not is_zero(cmd)
@@ -438,11 +462,16 @@ class BridgeCore:
                     acts.append(("stop", "rutina"))
             if self.own_active:
                 acts.append(("nav_cancel_own", None))  # solo cancela la meta propia (ROS-14)
+            if self.arm_busy is not None:
+                acts += self._stop_own("paro B", call=not freeze_arm)
             return acts
         self.estop = False        # liberar el e-stop no arma: hace falta `arm`
         return []
 
     def on_arm(self):
+        if self.arm_mode:
+            return [("send", {"v": SCHEMA_V, "t": "arm_result", "success": False,
+                              "message": "Modo BRAZO: sal del modo antes de armar la base"})]
         if self.arm_pending:
             return []
         self.estop = False
@@ -499,7 +528,10 @@ class BridgeCore:
     # ------------------------------------------------------------ ángulos del cobot (ROS-18)
     def on_joints(self, q_deg, age_ms, now):
         """q1..q4 en grados de /cobot/joint_states → `cobot_joints` (≤ 5 Hz; 1 Hz si no cambia)."""
-        if not self.telemetry or len(q_deg) != 4 or not all(math.isfinite(v) for v in q_deg):
+        if len(q_deg) != 4 or not all(math.isfinite(v) for v in q_deg):
+            return []
+        self.q_now = [float(v) for v in q_deg]
+        if not self.telemetry:
             return []
         q = [round(float(v), 1) for v in q_deg]
         if self.last_joints_tx is not None:
@@ -564,7 +596,16 @@ class BridgeCore:
     def on_cobot_estado(self, text, now):
         c = parse_cobot_estado(text)
         if c is not None:
+            # ROS-19: el `ocupado` de nuestra propia orden recién terminada llega atrasado (2 Hz): no cuenta
+            if (c.get("ocupado") and self.arm_busy is None and self.own_done_t is not None
+                    and now - self.own_done_t < OWN_DONE_GRACE_S):
+                c["ocupado"] = False
             self.cobot, self.cobot_rx = c, now
+
+    def _own_done(self, now):
+        self.own_done_t = now
+        if self.cobot is not None:
+            self.cobot["ocupado"] = False      # brazo_nxp libera la operación al responder
 
     # ------------------------------------------------------------ periódico
     def tick(self, now):
@@ -582,6 +623,7 @@ class BridgeCore:
             self.moving = False
             acts.append(("publish", ZERO))
             log("otro nodo publica en el topic o la rutina está ocupada -> cero y sin publicar")
+        acts += self.arm_tick(now)
         if self.last_state_tx is None or now - self.last_state_tx >= STATE_PERIOD_S:
             self.last_state_tx = now
             acts.append(("send", self.state_msg()))
@@ -599,7 +641,10 @@ class BridgeCore:
                                                           ("homing", "en_trabajo", "ocupado",
                                                            "paro_amr", "q")},
                 "camera": {"available": self.camera_available, "on": self.camera_on,
-                           "topic": self.camera_topic, "resized": self.camera_resized}}
+                           "topic": self.camera_topic, "resized": self.camera_resized},
+                "cobot_ctl": {"mode": self.arm_mode, "busy": self.arm_busy is not None,
+                        "cmd_channel": self.cmd_channel,
+                        "blocked_reason": self.arm_block_reason(entering=not self.arm_mode)}}
 
     def on_battery(self, voltage, fraction):
         ok = isinstance(voltage, (int, float)) and math.isfinite(voltage) and voltage > 0
@@ -727,11 +772,179 @@ class BridgeCore:
         return [("send", {"v": SCHEMA_V, "t": "scan", "frame": "base_link", "angle_min_deg": -180,
                           "step_deg": 360 // len(r_cm), "r_cm": r_cm, "max_m": round(max_m, 1)})]
 
+    # ------------------------------------------------------------ control del cobot (ROS-19)
+    def arm_block_reason(self, entering=True):
+        """Por qué no se puede entrar (o seguir) en modo BRAZO; None si se puede."""
+        if cobot is None:
+            return "falta cobot.py junto al puente"
+        c = self.cobot
+        if c is None:
+            return "sin estado del brazo (¿corre brazo_nxp?)"
+        if c.get("homing") is not True:
+            return "brazo sin homing"
+        if c.get("paro_amr"):
+            return "paro del AMR activo"
+        if entering and c.get("ocupado"):
+            return "brazo ocupado"
+        if self.rutina_busy:
+            return "rutina ocupada"
+        if self.own_active or self.foreign_active:
+            return "meta de Nav2 activa"
+        if any("optix" in n for n in self.nav_clients):
+            return "Optix conectado"
+        if not self.cmd_channel:
+            return "brazo_nxp sin permitir_cmd_texto"
+        if entering and (self.moving or self.other_active):
+            return "la base se está moviendo"
+        return None
+
+    def _arm_result(self, aid, stage, ok, reason=None, lines=()):
+        return [("send", {"v": SCHEMA_V, "t": "cobot_result", "id": aid, "stage": stage, "ok": bool(ok),
+                          "reason": reason, "lines": [str(x)[:120] for x in list(lines)[-6:]]})]
+
+    def _mode_result(self, ok, reason=None):
+        return [("send", {"v": SCHEMA_V, "t": "cobot_mode_result", "on": self.arm_mode, "ok": bool(ok),
+                          "reason": reason})]
+
+    def _stop_own(self, reason, call=True):
+        """Congela el brazo si hay un movimiento o acción de la Deck en curso."""
+        if self.arm_busy is None:
+            return []
+        b, self.arm_busy = self.arm_busy, None
+        if b["what"] == "rearmar":       # rearmar no mueve nada: no hay que congelar
+            return self._arm_result(b["id"], "stopped", False, reason)
+        log(f"brazo: {reason} con {b['what']} en curso -> /cobot/detener")
+        return ([("stop", "cobot")] if call else []) + self._arm_result(b["id"], "stopped", False, reason)
+
+    def on_arm_msg(self, msg, now):
+        t = msg["t"]
+        if t == "cobot_hold":
+            self.last_hold = now
+            return []
+        if t == "cobot_stop":
+            self.last_hold = None
+            return self._stop_own("deadman suelto")
+        if t == "cobot_mode":
+            return self.on_arm_mode(msg.get("on") is True)
+        aid = msg.get("id")
+        if not isinstance(aid, int):
+            log(f"descartado ({t} sin id entero)")
+            return []
+        if not self.arm_mode:
+            return self._arm_result(aid, "rejected", False, "no está en modo BRAZO")
+        if self.arm_busy is not None:
+            return self._arm_result(aid, "rejected", False, "otra orden del brazo en curso")
+        if self.estop:
+            return self._arm_result(aid, "rejected", False, "paro B enclavado (Start lo libera)")
+        if t == "cobot_action":
+            return self.on_arm_action(aid, msg.get("action"), now)
+        return self.on_arm_move(aid, msg, now)
+
+    def _hold_fresh(self, now):
+        return self.last_hold is not None and now - self.last_hold <= ARM_HOLD_FRESH_S
+
+    def on_arm_mode(self, on):
+        if not on:
+            acts = self._stop_own("salida del modo BRAZO")
+            self.arm_mode = False
+            return acts + self._mode_result(True)
+        if self.arm_mode:
+            return self._mode_result(True)
+        reason = self.arm_block_reason(entering=True)
+        if reason:
+            return self._mode_result(False, reason)
+        self.arm_mode = True
+        self.moving = False
+        self.session_armed = False          # la base queda desarmada; volver a ella pide Start
+        log("modo BRAZO: base en cero y desarmada")
+        return [("publish", ZERO), ("call", "disarm")] + self._mode_result(True)
+
+    def on_arm_move(self, aid, msg, now):
+        if not self._hold_fresh(now):
+            return self._arm_result(aid, "rejected", False, "deadman (LB) suelto")
+        if self.q_now is None:
+            return self._arm_result(aid, "rejected", False, "sin ángulos del brazo")
+        ok, reason, _ = cobot.validar_destino(msg.get("xyz"), self.q_now, msg.get("confirmed") is True)
+        if not ok:
+            return self._arm_result(aid, "rejected", False, reason)
+        if self.cobot and self.cobot.get("ocupado"):
+            return self._arm_result(aid, "rejected", False, "brazo ocupado")
+        x, y, z = (float(v) for v in msg["xyz"])
+        texto = "xyz %.1f %.1f %.1f" % (x, y, z)        # lista blanca: único texto que se publica
+        self.arm_busy = {"id": aid, "kind": "move", "what": texto, "t": now}
+        log(f"brazo: {texto}")
+        return [("arm_cmd", texto)] + self._arm_result(aid, "sent", True)
+
+    def on_arm_action(self, aid, action, now):
+        if action not in ARM_ACTIONS:
+            return self._arm_result(aid, "rejected", False, "acción no permitida")
+        if action == "rearmar":
+            c = self.cobot or {}
+            if c.get("paro_amr"):
+                return self._arm_result(aid, "rejected", False, "paro del AMR activo")
+            if self.rutina_busy:
+                return self._arm_result(aid, "rejected", False, "rutina ocupada")
+        else:
+            if not self._hold_fresh(now):
+                return self._arm_result(aid, "rejected", False, "deadman (LB) suelto")
+            if self.cobot and self.cobot.get("ocupado"):
+                return self._arm_result(aid, "rejected", False, "brazo ocupado")
+        self.arm_busy = {"id": aid, "kind": "action", "what": action, "t": now}
+        log(f"brazo: servicio {action}")
+        return [("arm_srv", (aid, action))] + self._arm_result(aid, "sent", True)
+
+    def on_arm_srv_result(self, aid, ok, message, now=None):
+        b = self.arm_busy
+        if b is None or b["id"] != aid:
+            return []                    # ya se había detenido: se ignora
+        self.arm_busy = None
+        if now is not None:
+            self._own_done(now)
+        return self._arm_result(aid, "done", ok, None if ok else str(message)[:120], [message])
+
+    def on_cobot_respuesta(self, text, now):
+        """JSON de /cobot/respuesta; solo cuenta el de nuestro propio comando (mismo texto, posterior)."""
+        b = self.arm_busy
+        if b is None or b["kind"] != "move":
+            return []
+        try:
+            d = json.loads(text)
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(d, dict) or d.get("cmd") != b["what"] or now < b["t"]:
+            return []
+        self.arm_busy = None
+        self._own_done(now)
+        lineas = d.get("lineas") if isinstance(d.get("lineas"), list) else []
+        ok = d.get("ok") is True
+        return self._arm_result(b["id"], "done", ok, None if ok else "la NXP no lo completó", lineas)
+
+    def arm_tick(self, now):
+        acts = []
+        if self.arm_mode:
+            reason = self.arm_block_reason(entering=False)
+            if reason:
+                acts += self._stop_own(reason)
+                self.arm_mode = False
+                log(f"modo BRAZO terminado: {reason}")
+                acts += self._mode_result(True, reason)
+        b = self.arm_busy
+        if b is not None and b["what"] != "rearmar":
+            if self.last_hold is None or now - self.last_hold > ARM_HOLD_LOST_S:
+                acts += self._stop_own("sin deadman (cobot_hold)")
+            elif now - b["t"] > ARM_MOVE_TIMEOUT_S:
+                self.arm_busy = None
+                acts += [("stop", "cobot")] + self._arm_result(b["id"], "timeout", False, "sin respuesta en 90 s")
+        return acts
+
     def on_eof(self):
         """ROS-04: el que llama publica cero durante EOF_ZERO_S y termina."""
         self.moving = False
         self.camera_on = False
         acts = [("publish", ZERO)]
+        if self.arm_busy is not None:              # ROS-19: algo propio en curso ⇒ congelar
+            acts += self._stop_own("sesión cerrada")
+        self.arm_mode = False
         if self.own_active:
             acts.append(("nav_cancel_own", None))
         return acts
@@ -829,6 +1042,8 @@ def main(argv=None):
     ap.add_argument("--rutina-topic", default="/rutina/estado")           # ROS-16
     ap.add_argument("--cobot-topic", default="/cobot/estado")             # ROS-16
     ap.add_argument("--camera-topic", default=CAMERA_TOPIC)               # ROS-17
+    ap.add_argument("--cobot-cmd-topic", default="/cobot/cmd")            # ROS-19
+    ap.add_argument("--cobot-resp-topic", default="/cobot/respuesta")     # ROS-19
     ap.add_argument("--camera-raw", action="store_true",
                     help="solo pruebas: usar /camera/image_raw si no hay topic comprimido (carga la NUC)")
     args = ap.parse_args(argv)
@@ -965,23 +1180,54 @@ def main(argv=None):
             log("nav2_msgs/action_msgs no disponibles: sin estado de la meta (ROS-13/14)")
         node.create_subscription(String, "/tlaloc/battery_level", on_bat_level, 10)
 
-        # ROS-18: ángulos del cobot para el gemelo de la Deck (solo lectura)
-        from sensor_msgs.msg import JointState
-
-        def on_joint_states(m):
-            q = dict(zip(m.name, m.position))
-            nombres = ("cobot_q1", "cobot_q2", "cobot_q3", "cobot_q4")
-            if not all(n in q for n in nombres):
-                return
-            st = m.header.stamp
-            age = 0.0
-            if st.sec or st.nanosec:
-                age = (node.get_clock().now().nanoseconds - (st.sec * 10**9 + st.nanosec)) / 1e6
-            with lock:
-                run(core.on_joints([math.degrees(q[n]) for n in nombres], age, time.monotonic()))
-
-        node.create_subscription(JointState, "/cobot/joint_states", on_joint_states, 10)
     node.create_subscription(Bool, args.enabled_topic, on_enabled, 10)
+
+    # ROS-18/19: ángulos del cobot (solo lectura): para el gemelo y para validar los destinos
+    from sensor_msgs.msg import JointState
+
+    def on_joint_states(m):
+        q = dict(zip(m.name, m.position))
+        nombres = ("cobot_q1", "cobot_q2", "cobot_q3", "cobot_q4")
+        if not all(n in q for n in nombres):
+            return
+        st = m.header.stamp
+        age = 0.0
+        if st.sec or st.nanosec:
+            age = (node.get_clock().now().nanoseconds - (st.sec * 10**9 + st.nanosec)) / 1e6
+        with lock:
+            run(core.on_joints([math.degrees(q[n]) for n in nombres], age, time.monotonic()))
+
+    node.create_subscription(JointState, "/cobot/joint_states", on_joint_states, 10)
+
+    # ROS-19: respuestas del brazo; el publicador de /cobot/cmd y los clientes se crean al usarlos
+    def on_respuesta(m):
+        with lock:
+            run(core.on_cobot_respuesta(m.data, time.monotonic()))
+
+    node.create_subscription(String, args.cobot_resp_topic, on_respuesta, 10)
+    arm_io = {"pub": None, "srv": {}}
+
+    def arm_cmd(texto):
+        if arm_io["pub"] is None:
+            arm_io["pub"] = node.create_publisher(String, args.cobot_cmd_topic, 10)
+        arm_io["pub"].publish(String(data=texto))
+
+    def arm_srv(val):
+        aid, action = val
+        cli = arm_io["srv"].get(action)
+        if cli is None:
+            cli = arm_io["srv"][action] = node.create_client(Trigger, "/cobot/" + action)
+        if not cli.service_is_ready():
+            run(core.on_arm_srv_result(aid, False, f"/cobot/{action} no disponible"))
+            return
+        fut = cli.call_async(Trigger.Request())
+
+        def done(f):
+            res = f.result()
+            with lock:
+                run(core.on_arm_srv_result(aid, res is not None and res.success,
+                                           res.message if res is not None else "sin respuesta", time.monotonic()))
+        fut.add_done_callback(done)
 
     # Se cerró la sesión (stdout roto, SIGHUP/SIGTERM): hay que publicar cero y salir.
     # Sin esto, el primer `state` tras caerse la SSH lanzaba BrokenPipeError y el proceso
@@ -1261,6 +1507,10 @@ def main(argv=None):
                 nav_send(val)
             elif kind == "nav_cancel_own":
                 nav_cancel_own()
+            elif kind == "arm_cmd":
+                arm_cmd(val)
+            elif kind == "arm_srv":
+                arm_srv(val)
 
     # stdin en un hilo: el lazo principal nunca se bloquea
     lines = queue.Queue()
@@ -1308,6 +1558,7 @@ def main(argv=None):
     core.other_publishers = count_others()
     core.camera_topic = args.camera_topic
     core.camera_available = camera_available()
+    core.cmd_channel = node.count_subscribers(args.cobot_cmd_topic) > 0
     core.update_activity(time.monotonic())
     scan_nav_clients()                     # ROS-14: saber desde el inicio si se pueden mandar metas
     run(core.ready())
@@ -1353,6 +1604,7 @@ def main(argv=None):
                 core.camera_available = camera_available()
                 with lock:
                     scan_nav_clients()
+                    core.cmd_channel = node.count_subscribers(args.cobot_cmd_topic) > 0
                 last_count = now
             batch = []
             while True:
@@ -1387,7 +1639,14 @@ def main(argv=None):
                     rclpy.spin_once(node, timeout_sec=0.02)
             except Exception:
                 pass
-        core.on_eof()
+        for kind, val in core.on_eof():        # ROS-19: congelar el brazo si la Deck lo movía
+            if kind == "stop":
+                try:
+                    stop_call(val)
+                    for _ in range(10):
+                        rclpy.spin_once(node, timeout_sec=0.02)
+                except Exception:
+                    pass
         t_end = time.monotonic() + EOF_ZERO_S
         while time.monotonic() < t_end:
             try:

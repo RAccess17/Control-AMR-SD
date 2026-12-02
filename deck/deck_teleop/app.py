@@ -13,6 +13,7 @@ import sys
 import time
 
 from . import protocol
+from .armctl import ArmControl, load_points, save_points
 from .config import load
 from .controller import Controller
 from .goals import GoalPlanner
@@ -97,6 +98,7 @@ def main(argv=None):
         last_try = now
         link.__init__()
         ctrl.reset_session()
+        arm.reset_session()
         cam_pedida[0] = (False, None)  # sesión nueva: el puente arranca sin cámara
         try:
             transport.start()
@@ -110,8 +112,10 @@ def main(argv=None):
     cam_pedida = [(False, None)]  # ICD v1.8: último (on, fps) de `camera` enviado en esta sesión
     a_prev = x_prev = False
     planner = GoalPlanner()
+    arm = ArmControl(load_points())         # ICD v1.10: modo BRAZO y puntos enseñados
     if ui:
         ui.planner = planner
+        ui.arm = arm
     toque = [False]               # dedo/mouse presionado sobre el mapa
     deck_bat_t = [-1e9]
     running = True
@@ -128,6 +132,9 @@ def main(argv=None):
                 src.handle_event(ev)
                 if ui and ui.handle_tutorial(ev):
                     continue                  # el toque fue para el botón (i) o el tutorial
+                if ui and ui.view == "cobot":
+                    ui.handle_cobot_touch(ev, link, now)    # lista de puntos y cámara del gemelo 3D
+                    continue
                 # ADR-0006 B: elegir destino tocando el mapa completo (solo dedo o mouse real)
                 if not ui or ui.view != "amr" or link.map is None:
                     continue
@@ -162,6 +169,8 @@ def main(argv=None):
 
             # A confirma y X cancela (ventana de destino); X con View es la salida, no cuenta
             a_down, x_down = gp.pressed("a"), gp.pressed("x") and not gp.pressed("back")
+            if ArmControl.in_mode(link):
+                a_down = x_down = False       # en modo BRAZO, A y X son del brazo (armctl)
             if a_down and not a_prev:
                 out = planner.confirm(now)
                 if out:
@@ -180,6 +189,14 @@ def main(argv=None):
             if ui and y_down and not y_prev:
                 ui.toggle_view()
             y_prev = y_down
+
+            # ICD v1.10: modo BRAZO (cursor, deadman, pasos, pinza, puntos, rearme)
+            for m in arm.tick(gp, link, ctrl.safety.state, now, dt):
+                if not transport.send(m):
+                    break
+            if arm.points_changed:
+                arm.points_changed = False
+                save_points(arm.points, log)
 
             # ICD v1.9: la cámara se pide en las vistas General y Cobot
             pedido = pedido_camara(link.ready, bool(ui) and cfg.ui.camera,
@@ -219,6 +236,14 @@ def main(argv=None):
                         log(f"arm_result: {m.get('success')} {m.get('message')}")
                     elif m["t"] == "stop_result":
                         log(f"stop_result {m.get('target')}: {m.get('success')} {m.get('message')}")
+                    elif m["t"] == "cobot_mode_result":
+                        arm.on_mode_result(m, now)
+                        log(f"cobot_mode_result: {m.get('on')} {m.get('ok')} {m.get('reason')}")
+                        if m.get("on") and ui:
+                            ui.view = "cobot"
+                    elif m["t"] == "cobot_result":
+                        arm.on_result(m, now)
+                        log(f"cobot_result {m.get('id')}: {m.get('stage')} {m.get('ok')} {m.get('reason')}")
                 if now - tel_log[0] >= 30.0:         # diagnóstico de telemetría cada 30 s
                     tel_log[0] = now
                     log(f"telemetría 30 s: odom={tel.get('odom', 0)} scan={tel.get('scan', 0)} "

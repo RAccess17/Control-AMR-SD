@@ -37,6 +37,13 @@
 4. Si `brazo_nxp` o `rutina` no corren, el servicio no existe. El puente lo informa
    (`success: false`) y sigue: el paro de la base no depende del brazo.
 
+> **Nota 2026-12-02 (ICD v1.10):** la regla 2 se amplía con la [ADR-0005](0005-modo-brazo-teaching.md) rev. 2.
+> **Solo en modo BRAZO** y con el deadman de la Deck, el puente puede:
+> - publicar `xyz` validado en `/cobot/cmd` (lista blanca);
+> - llamar `pinza_*`, `trabajo` y `rearmar`.
+>
+> `inicializar`, `homing` y cualquier otro texto siguen prohibidos. Fuera del modo BRAZO todo sigue igual que en esta ADR.
+
 ## Excepción a la prioridad del equipo (ADR-0006)
 La Deck sigue sin poder **mandar** nada si el equipo está usando el robot. El paro es la excepción,
 como ya lo era con el gate: un paro debe parar todo, aunque la rutina la haya iniciado Optix.

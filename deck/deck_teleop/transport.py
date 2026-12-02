@@ -102,7 +102,82 @@ class ConsoleTransport:
             self.inbox.put({"v": 2, "t": "arm_result", "success": True, "message": "armado (dry-run)"})
         elif msg["t"] == "cmd":
             self._last = (msg["linear"]["x"], msg["linear"]["y"], msg["angular"]["z"])
+        elif msg["t"].startswith("cobot_") or msg["t"] == "estop":
+            self._fake_cobot(msg)
         return True
+
+    # ---- brazo simulado (ICD v1.10), sin validar nada más que lo que valida el puente real
+    def _cobot_init(self):
+        if not hasattr(self, "_arm"):
+            self._arm = {"q": [0.0, -29.8, -2.1, 0.0], "meta": None, "mode": False, "busy": None,
+                         "paro": False, "pinza": "cerrada", "t": time.monotonic()}
+        return self._arm
+
+    def _fake_cobot(self, msg):
+        from . import cobot
+        a, t = self._cobot_init(), msg["t"]
+
+        def res(aid, stage, ok, reason=None):
+            self.inbox.put({"v": 2, "t": "cobot_result", "id": aid, "stage": stage, "ok": ok,
+                            "reason": reason, "lines": []})
+        if t == "estop" and msg.get("freeze_arm"):
+            a["paro"], a["meta"] = True, None
+            if a["busy"]:
+                res(a["busy"], "stopped", False, "paro B")
+                a["busy"] = None
+        elif t == "cobot_mode":
+            a["mode"] = bool(msg.get("on"))
+            self.inbox.put({"v": 2, "t": "cobot_mode_result", "on": a["mode"], "ok": True, "reason": None})
+        elif t == "cobot_stop" and a["busy"]:
+            a["paro"], a["meta"] = True, None
+            res(a["busy"], "stopped", False, "deadman suelto")
+            a["busy"] = None
+        elif t == "cobot_move":
+            ok, reason, q = cobot.validar_destino(msg.get("xyz"), a["q"], msg.get("confirmed") is True)
+            if a["paro"]:
+                ok, reason = False, "PARO activo: rearmar antes"
+            if not ok:
+                res(msg["id"], "rejected" if not a["paro"] else "done", False, reason)
+            else:
+                a["meta"], a["busy"] = q, msg["id"]
+                res(msg["id"], "sent", True)
+        elif t == "cobot_action":
+            act, aid = msg.get("action"), msg["id"]
+            if act == "rearmar":
+                a["paro"] = False
+                res(aid, "done", True)
+            elif a["paro"]:
+                res(aid, "done", False, "PARO activo")
+            elif act == "trabajo":
+                a["meta"], a["busy"] = [0.0, -29.8, -2.1, 0.0], aid
+                res(aid, "sent", True)
+            else:
+                a["pinza"] = "abierta" if act == "pinza_abrir" else "cerrada"
+                res(aid, "done", True)
+
+    def _fake_cobot_tick(self, now):
+        a = self._cobot_init()
+        dt, a["t"] = now - a["t"], now
+        if a["meta"] is not None:
+            listo = True
+            for i in range(4):
+                d = a["meta"][i] - a["q"][i]
+                a["q"][i] += max(-20 * dt, min(20 * dt, d))
+                listo = listo and abs(d) < 0.05
+            if listo:
+                a["meta"] = None
+                if a["busy"]:
+                    self.inbox.put({"v": 2, "t": "cobot_result", "id": a["busy"], "stage": "done",
+                                    "ok": True, "reason": None, "lines": ["[MOVE] OK"]})
+                    a["busy"] = None
+        self.inbox.put({"v": 2, "t": "cobot_joints", "q": [round(v, 2) for v in a["q"]],
+                        "pinza": a["pinza"], "age_ms": 0})
+        self.inbox.put({"v": 2, "t": "state", "gate_state": "SIMULADO", "other_active": False,
+                        "rutina": {"ocupado": False, "paso": "LIBRE"},
+                        "cobot": {"homing": True, "en_trabajo": False, "ocupado": a["busy"] is not None,
+                                  "paro_amr": False, "q": [round(v, 1) for v in a["q"]]},
+                        "cobot_ctl": {"mode": a["mode"], "busy": a["busy"] is not None, "cmd_channel": True,
+                                      "blocked_reason": "NXP en paro: rearmar" if a["paro"] else None}})
 
     def _fake_telemetry(self):
         """Telemetría simulada: odom = último comando; scan = un cuarto de 4 × 3 m."""
@@ -122,6 +197,7 @@ class ConsoleTransport:
             r.append(int(min(dx, dy) * 100))
         self.inbox.put({"v": 2, "t": "scan", "frame": "base_link", "angle_min_deg": -180,
                         "step_deg": 2, "r_cm": r, "max_m": 12.0})
+        self._fake_cobot_tick(now)
 
     def receive(self):
         if self._alive:

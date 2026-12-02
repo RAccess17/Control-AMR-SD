@@ -1,5 +1,6 @@
 """Pruebas del núcleo del puente (sin ROS). Ejecutar: python3 -m pytest nuc_bridge/tests"""
 import json
+import re
 import os
 import sys
 
@@ -273,14 +274,15 @@ def test_stop_result():
 
 
 def test_nunca_otros_servicios_del_brazo():
-    """ROS-15: del brazo solo /cobot/detener; el puente no conoce otro servicio /cobot/*."""
+    """ROS-15/19: nunca inicializar ni homing; a /cobot/cmd solo el formato `xyz` de la lista blanca."""
     src = open(bridge.__file__, encoding="utf-8").read()
-    for prohibido in ("/cobot/rearmar", "/cobot/inicializar", "/cobot/homing", "/cobot/trabajo",
-                      "/cobot/pinza", "/cobot/cmd", "/rutina/ciclo"):
-        assert prohibido not in src
+    for prohibido in ("/cobot/inicializar", "/cobot/homing", "/rutina/ciclo", '"soltar', "'soltar",
+                      '"perfil', '"gravedad', '"paralelo', "/tlaloc/estop"):
+        assert prohibido not in src, prohibido
+    assert bridge.ARM_ACTIONS == ("pinza_abrir", "pinza_cerrar", "trabajo", "rearmar")
+    textos = re.findall(r'texto = ("[^"]*")', src)
+    assert textos == ['"xyz %.1f %.1f %.1f"']             # único texto que se arma para /cobot/cmd
 
-
-# ---------------------------------------------------------------- mensajes de salida
 def test_ready_y_state():
     c = BridgeCore(ros_domain_id=37)
     r = sends(c.ready(), "ready")[0]
@@ -562,3 +564,199 @@ def test_cobot_joints_ignora_datos_malos_y_sin_telemetria():
     assert BridgeCore().on_joints([0.0, float("nan"), 0.0, 0.0], 0, 0.0) == []
     assert BridgeCore().on_joints([0.0, 0.0], 0, 0.0) == []
     assert BridgeCore(telemetry=False).on_joints([0.0] * 4, 0, 0.0) == []
+
+
+# ---------------------------------------------------------------- control del cobot (ROS-19)
+COBOT_OK = "homing=True homing_nxp=True en_trabajo=True ocupado=False pinza=cerrada paro_amr=False q=[0.0 -29.8 -2.1 0.0] ultimo=listo"
+Q_TRABAJO = [0.0, -29.8, -2.1, 0.0]
+
+
+def am(t, **kw):
+    m = {"v": 2, "t": t}
+    m.update(kw)
+    return json.dumps(m)
+
+
+def brazo_listo(now=0.0):
+    c = BridgeCore()
+    c.on_cobot_estado(COBOT_OK, now)
+    c.on_joints(Q_TRABAJO, 0, now)
+    c.cmd_channel = True
+    return c
+
+
+def en_modo_brazo(now=0.0):
+    c = brazo_listo(now)
+    a = c.process_lines([am("cobot_mode", on=True)], now)
+    assert sends(a, "cobot_mode_result")[0]["ok"] is True
+    return c
+
+
+def arm_results(a):
+    return sends(a, "cobot_result")
+
+
+def test_entrar_al_modo_brazo_desarma_la_base_y_deja_de_publicar():
+    c = brazo_listo()
+    c.process_lines([ARM], 0.0)
+    c.on_arm_result(True, "ok")
+    a = c.process_lines([am("cobot_mode", on=True)], 0.1)
+    assert publishes(a) == [ZERO] and calls(a) == ["disarm"] and c.arm_mode
+    assert publishes(c.process_lines([cmd(5, 0.1)], 0.2)) == []        # en BRAZO no se publica en la base
+    r = c.process_lines([ARM], 0.3)
+    assert sends(r, "arm_result")[0]["success"] is False and calls(r) == []
+
+
+def test_condiciones_para_entrar_al_modo_brazo():
+    casos = [
+        (lambda c: setattr(c, "cobot", None), "sin estado del brazo"),
+        (lambda c: c.on_cobot_estado(COBOT_OK.replace("homing=True", "homing=False"), 0), "sin homing"),
+        (lambda c: c.on_cobot_estado(COBOT_OK.replace("paro_amr=False", "paro_amr=True"), 0), "paro del AMR"),
+        (lambda c: c.on_cobot_estado(COBOT_OK.replace("ocupado=False", "ocupado=True"), 0), "ocupado"),
+        (lambda c: c.on_rutina_estado('{"ocupado": true, "paso": "AGARRANDO"}', 0), "rutina ocupada"),
+        (lambda c: setattr(c, "foreign_active", True), "meta de Nav2"),
+        (lambda c: setattr(c, "nav_clients", ["optix_bridge"]), "Optix"),
+        (lambda c: setattr(c, "cmd_channel", False), "permitir_cmd_texto"),
+        (lambda c: setattr(c, "moving", True), "base se está moviendo"),
+    ]
+    for prep, texto in casos:
+        c = brazo_listo()
+        prep(c)
+        r = sends(c.process_lines([am("cobot_mode", on=True)], 0.0), "cobot_mode_result")[0]
+        assert r["ok"] is False and texto in r["reason"] and not c.arm_mode, texto
+        assert texto in c.state_msg()["cobot_ctl"]["blocked_reason"]
+
+
+def test_arm_move_publica_solo_texto_de_lista_blanca():
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    a = c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 1.05)
+    assert [v for k, v in a if k == "arm_cmd"] == ["xyz 300.0 -75.5 330.0"]
+    assert arm_results(a)[0]["stage"] == "sent" and c.state_msg()["cobot_ctl"]["busy"]
+    # la respuesta de otro comando (p. ej. de la rutina) no cuenta
+    assert c.on_cobot_respuesta(json.dumps({"cmd": "q 0 -27 -2.1", "ok": True}), 2.0) == []
+    r = arm_results(c.on_cobot_respuesta(json.dumps({"cmd": "xyz 300.0 -75.5 330.0", "ok": True,
+                                                      "lineas": ["[MOVE] OK"]}), 2.1))[0]
+    assert r == {"v": 2, "t": "cobot_result", "id": 1, "stage": "done", "ok": True, "reason": None,
+                 "lines": ["[MOVE] OK"]}
+    assert c.arm_busy is None
+
+
+def test_arm_move_rechazos():
+    c = en_modo_brazo()
+    def mover(xyz, now, hold=True, **kw):
+        if hold:
+            c.process_lines([am("cobot_hold")], now - 0.05)
+        a = c.process_lines([am("cobot_move", id=int(now * 10), xyz=xyz, **kw)], now)
+        assert not [k for k, _ in a if k == "arm_cmd"]
+        return arm_results(a)[0]["reason"]
+    assert "deadman" in mover([300, -75.5, 330], 1.0, hold=False)
+    assert "alcance" in mover([2000 - 1, 0, 0], 2.0)
+    assert "inválido" in mover(["soltar", 0, 0], 3.0)
+    assert "inválido" in mover([float("nan"), 0, 0], 4.0)
+    assert "cerca" in mover([450, -75.5, -150], 5.0)                 # bajo el chasis / LiDAR
+    assert "confirmar" in mover([690, -100, 466], 6.0)               # lejos del TCP actual
+    c.process_lines([am("cobot_hold")], 6.95)
+    assert [k for k, _ in c.process_lines([am("cobot_move", id=70, xyz=[690, -100, 466], confirmed=True)], 7.0)
+            if k == "arm_cmd"]
+
+
+def test_fuera_del_modo_y_texto_libre_rechazados():
+    c = brazo_listo()
+    c.process_lines([am("cobot_hold")], 0.0)
+    a = c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 0.05)
+    assert arm_results(a)[0]["reason"] == "no está en modo BRAZO"
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    for accion in ("soltar", "homing", "inicializar", "perfil 90 90", None):
+        a = c.process_lines([am("cobot_action", id=2, action=accion)], 1.05)
+        assert arm_results(a)[0]["reason"] == "acción no permitida" and not [k for k, _ in a if k == "arm_srv"]
+
+
+def test_soltar_lb_o_perder_arm_hold_congela_el_brazo():
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 1.05)
+    a = c.process_lines([am("cobot_stop")], 1.2)
+    assert ("stop", "cobot") in a and arm_results(a)[0]["stage"] == "stopped"
+    c.process_lines([am("cobot_hold")], 2.0)
+    c.process_lines([am("cobot_move", id=2, xyz=[300, -75.5, 330])], 2.05)
+    assert ("stop", "cobot") not in c.tick(2.4)                       # 0.4 s sin hold: aún bien
+    a = c.tick(2.6)                                                  # 0.6 s: se perdió el deadman
+    assert ("stop", "cobot") in a and arm_results(a)[0]["reason"] == "sin deadman (cobot_hold)"
+
+
+def test_eof_y_paro_b_congelan_solo_si_hay_algo_propio():
+    c = en_modo_brazo()
+    assert ("stop", "cobot") not in c.on_eof()                       # nada en curso: no toca el brazo
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 1.05)
+    assert ("stop", "cobot") in c.on_eof()
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 1.05)
+    a = c.on_estop(True, freeze_arm=True)
+    assert a.count(("stop", "cobot")) == 1 and arm_results(a)[0]["stage"] == "stopped"
+    c.process_lines([am("cobot_hold")], 2.0)
+    assert "paro B" in arm_results(c.process_lines([am("cobot_move", id=3, xyz=[300, -75.5, 330])], 2.05))[0]["reason"]
+
+
+def test_sale_solo_del_modo_si_el_equipo_empieza_algo():
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    c.process_lines([am("cobot_move", id=1, xyz=[300, -75.5, 330])], 1.05)
+    c.on_rutina_estado('{"ocupado": true, "paso": "AGARRANDO"}', 1.1)
+    a = c.tick(1.2)
+    assert ("stop", "cobot") in a and ("stop", "rutina") not in a     # nunca detiene la rutina por esto
+    r = sends(a, "cobot_mode_result")[0]
+    assert r["on"] is False and r["reason"] == "rutina ocupada" and not c.arm_mode
+
+
+def test_acciones_y_rearmar():
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    a = c.process_lines([am("cobot_action", id=5, action="pinza_abrir")], 1.05)
+    assert [v for k, v in a if k == "arm_srv"] == [(5, "pinza_abrir")]
+    assert arm_results(c.on_arm_srv_result(5, True, "PINZA OK"))[0]["stage"] == "done"
+    # rearmar no exige deadman, pero sí que no haya paro del AMR
+    a = c.process_lines([am("cobot_action", id=6, action="rearmar")], 10.0)
+    assert [v for k, v in a if k == "arm_srv"] == [(6, "rearmar")]
+    assert ("stop", "cobot") not in c.tick(11.0)                      # rearmar no se "congela" por el deadman
+    c.on_arm_srv_result(6, True, "Rearme enviado")
+    c.on_cobot_estado(COBOT_OK.replace("paro_amr=False", "paro_amr=True"), 12.0)
+    c.arm_mode = True
+    a = c.process_lines([am("cobot_action", id=7, action="rearmar")], 12.0)
+    assert arm_results(a)[0]["stage"] == "rejected"
+
+
+def test_cobot_py_del_puente_es_copia_exacta_del_de_la_deck():
+    raiz = os.path.join(os.path.dirname(__file__), "..", "..")
+    with open(os.path.join(raiz, "nuc_bridge", "cobot.py"), "rb") as a, \
+            open(os.path.join(raiz, "deck", "deck_teleop", "cobot.py"), "rb") as b:
+        assert a.read() == b.read()
+
+
+def test_ocupado_atrasado_de_la_orden_propia_no_bloquea():
+    """/cobot/estado va a 2 Hz: justo después de terminar nuestra orden aún dice ocupado=True."""
+    c = en_modo_brazo()
+    c.process_lines([am("cobot_hold")], 1.0)
+    c.process_lines([am("cobot_move", id=1, xyz=[240.0, -75.5, 320.0])], 1.05)
+    c.on_cobot_respuesta(json.dumps({"cmd": "xyz 240.0 -75.5 320.0", "ok": True}), 3.0)
+    c.on_cobot_estado(COBOT_OK.replace("ocupado=False", "ocupado=True"), 3.2)      # atrasado
+    c.process_lines([am("cobot_hold")], 3.25)
+    a = c.process_lines([am("cobot_move", id=2, xyz=[240.0, -75.5, 330.0])], 3.3)
+    assert [k for k, _ in a if k == "arm_cmd"]
+    c.on_cobot_respuesta(json.dumps({"cmd": "xyz 240.0 -75.5 330.0", "ok": True}), 4.0)
+    c.on_cobot_estado(COBOT_OK.replace("ocupado=False", "ocupado=True"), 5.0)      # otro lo ocupa: sí cuenta
+    c.process_lines([am("cobot_hold")], 5.05)
+    a = c.process_lines([am("cobot_move", id=3, xyz=[240.0, -75.5, 320.0])], 5.1)
+    assert sends(a, "cobot_result")[0]["reason"] == "brazo ocupado"
+
+
+def test_destino_invalido_se_rechaza_por_su_motivo_aunque_este_ocupado():
+    c = en_modo_brazo()
+    c.on_cobot_estado(COBOT_OK.replace("ocupado=False", "ocupado=True"), 1.0)
+    c.process_lines([am("cobot_hold")], 1.0)
+    a = c.process_lines([am("cobot_move", id=1, xyz=[450, -75.5, -150])], 1.05)
+    assert "cerca" in sends(a, "cobot_result")[0]["reason"]

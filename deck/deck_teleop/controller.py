@@ -12,6 +12,11 @@ from .mapping import to_velocity
 from .models import ZERO, VelocityCommand, motion_blocked
 from .safety import Safety
 
+
+def cobot_mode(link):
+    """ICD v1.10: en modo BRAZO los sticks mueven el cursor del brazo, no la base."""
+    return bool(link.cobot_ctl and link.cobot_ctl.get("mode"))
+
 FREEZE_WINDOW_S = 3.0   # un B presionado sin enlace listo aún congela si el enlace vuelve antes de esto
 
 
@@ -78,11 +83,11 @@ class Controller:
                 out.append(protocol.estop(estop_active, freeze_arm=freeze))
                 self.estop_sent = estop_active
                 self.freeze_at = None
-            if "reset" in events:
-                out.append(protocol.arm())
+            if "reset" in events and not cobot_mode(link):
+                out.append(protocol.arm())        # en modo BRAZO, Start no arma la base (ICD v1.10)
 
         allowed = (self.safety.motion_allowed and link.ready and link.armed
-                   and not motion_blocked(link))
+                   and not motion_blocked(link) and not cobot_mode(link))
         if allowed:
             target = to_velocity(gp, self.cfg)
             self.output = VelocityCommand(self.rx.step(target.vx, dt),
